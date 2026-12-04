@@ -134,8 +134,7 @@ def create_app(config=None):
                         login_state['expires_at'] = now + session_timeout
                     request.state.session_expires_at = login_state['expires_at']
                     return person
-            request.session.pop('identity', None)
-            request.session.pop('login_token', None)
+            # A delayed rejection must not replace a newer login cookie.
             return None
 
     @app.middleware('http')
@@ -216,9 +215,9 @@ def create_app(config=None):
         return PlainTextResponse(snippets[key]['text'], headers={'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'"})
 
     @contextmanager
-    def database(request):
+    def database(request, *, read_only=False):
         person=authorized(request)
-        if not _operation.acquire(blocking=False):
+        if not _operation.acquire(timeout=2 if read_only else 0):
             raise HTTPException(409, '다른 DB 작업이 진행 중입니다. 완료 후 다시 실행하세요.')
         connected = False
         try:
@@ -299,7 +298,7 @@ def create_app(config=None):
     @app.get('/api/assignments/mission/selection')
     def get_mission_selection(request: Request):
         person=authorized(request)
-        with database(request) as conn:
+        with database(request,read_only=True) as conn:
             return {'key': assignment_templates.mission_selection(conn,person,{item['key'] for item in dataset_catalog()})}
 
     @app.post('/api/assignments/mission/selection')
@@ -313,7 +312,7 @@ def create_app(config=None):
         person=authorized(request)
         catalog=dataset_catalog()
         if not key:
-            with database(request) as conn:
+            with database(request,read_only=True) as conn:
                 key=assignment_templates.mission_selection(conn,person,{item['key'] for item in catalog})
         item=next((item for item in catalog if item['key']==key),None)
         if not item:raise ValueError('현황에서 미션을 먼저 선택하세요.')
@@ -363,26 +362,28 @@ def create_app(config=None):
         mission = None
         if key == 'mission':
             catalog = dataset_catalog()
-            selected = assignment_templates.mission_selection(conn,person,{item['key'] for item in catalog})
+            selected = (state['mission']['selected'] if state is not None else
+                        assignment_templates.mission_selection(conn,person,{item['key'] for item in catalog}))
             mission = next((item for item in catalog if item['key']==selected),None)
         from backend.practice_evidence import collect
         result = collect(conn,key,mission,state)
         return {**result,'student':{'student_id':person['student_id'],'name':person['name'],'db_user':person['db_user']},
                 'title':{'basic':'기본과제','mission':'미션과제','creative':'창의과제'}[key],
+                'mission_key':(mission or {}).get('key',''),
                 'mission_title':(mission or {}).get('title','미션 선택 전' if key=='mission' else '')}
 
     @app.get('/api/practice/{key}/evidence')
     def practice_evidence_status(request: Request, key: str):
         authorized(request)
         if key not in ('basic','mission','creative'):raise HTTPException(404,'과제를 확인하세요.')
-        with database(request) as conn:
+        with database(request,read_only=True) as conn:
             return practice_summary(request,conn,key)
 
     @app.get('/api/assignments/{key}/schema')
     def assignment_table_schema(request: Request, key: str, kind: str='training'):
         assignment_templates.assignment(key)
         request.state.assignment_key=key
-        with database(request) as conn:
+        with database(request,read_only=True) as conn:
             return assignment_templates.table_schema(conn,key,kind)
 
     @app.post('/api/assignments/{key}/link')
@@ -409,7 +410,7 @@ def create_app(config=None):
         request.state.assignment_key = key
         request.state.assignment_action = action
         request.state.db_stage = assignment_templates.assignment(key)['title'] + ' · ' + action
-        with database(request) as conn:
+        with database(request,read_only=action in ('prepared-data','data','prediction-data')) as conn:
             mission=mission_context(request,conn,data.get('mission','') if action in ('evaluate','predict') else None) if key=='mission' else ''
             return assignment_templates.run(conn, key, action, mode=data.get('variant','RAW'), source_kind=data.get('source_kind','ALL'), mission_key=mission)
 
@@ -418,7 +419,7 @@ def create_app(config=None):
         assignment_templates.assignment(key)
         request.state.assignment_key = key
         request.state.assignment_action = 'status'
-        with database(request) as conn:
+        with database(request,read_only=True) as conn:
             state = assignment_templates.readiness(conn, key,mission=mission_context(request,conn) if key=='mission' else None)
             state.update(assignment_templates.input_state(conn,state))
             pending = next((action for action,item in state['actions'].items() if not item['ready']), None)
@@ -578,13 +579,13 @@ def create_app(config=None):
     @app.get('/api/account/connection')
     def account_connection(request: Request):
         person=authorized(request)
-        with database(request) as conn:
+        with database(request,read_only=True) as conn:
             profile=connection_profile.inspect_connection(conn,database_settings())
         return {'identity':person, 'connection':profile, 'session':session_info(request)}
 
     @app.get('/api/status')
     def status(request: Request, include_evidence: bool=False):
-        with database(request) as conn:
+        with database(request,read_only=True) as conn:
             result=service.status(conn)
             if include_evidence:result['practice']=practice_summary(request,conn,'basic',result)
             return result
@@ -633,7 +634,7 @@ def create_app(config=None):
         use_yn, split = use_yn.upper(), split.upper()
         if use_yn not in ('ALL','Y','N') or split not in ('ALL','TRAIN','TEST'):
             raise ValueError('사용 여부와 TRAIN/TEST 필터를 확인하세요.')
-        with database(request) as conn:
+        with database(request,read_only=True) as conn:
             return {'rows': service.get_data(conn, use_yn, split)}
 
     @app.post('/api/data/prepare')
@@ -644,7 +645,7 @@ def create_app(config=None):
 
     @app.get('/api/data/prepared')
     def prepared_data(request: Request, variant: str = 'RAW', source_kind: str = 'ALL'):
-        with database(request) as conn:
+        with database(request,read_only=True) as conn:
             return {'rows':service.get_prepared_data(conn,variant,source_kind)}
 
     @app.post('/api/data/preview')
@@ -683,14 +684,14 @@ def create_app(config=None):
             return {'operation': operation, 'loaded_rows': len(values), 'summary': quality(values), **service.status(conn)}
 
     @app.get('/api/models')
-    def models(request: Request):
-        with database(request) as conn:
-            return service.model_results(conn)
+    def models(request: Request, evaluate: bool=True):
+        with database(request,read_only=not evaluate) as conn:
+            return service.model_results(conn,evaluate=evaluate)
 
     @app.get('/api/models/dictionary')
     def models_dictionary(request: Request, variant: str = 'RAW'):
         from backend.model_dictionary import read
-        with database(request) as conn:
+        with database(request,read_only=True) as conn:
             request.state.db_stage = '기본과제 · Oracle 모델 딕셔너리 조회'
             return read(conn, variant_name(variant))
 
@@ -727,7 +728,7 @@ def create_app(config=None):
 
     @app.get('/api/predictions/data')
     def prediction_data(request: Request):
-        with database(request) as conn:
+        with database(request,read_only=True) as conn:
             return {'rows': query(conn, 'prediction_rows.sql')}
 
     @app.post('/api/predictions/import')
@@ -749,7 +750,7 @@ def create_app(config=None):
 
     @app.get('/api/predictions/columns')
     def columns(request: Request, experiment: str = 'baseline'):
-        with database(request) as conn:
+        with database(request,read_only=True) as conn:
             return {'columns': query(conn, 'columns.sql', table_name='OML_BASIC_PREDICT')}
 
     @app.post('/api/predictions/run')

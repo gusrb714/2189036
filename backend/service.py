@@ -224,16 +224,16 @@ def predictions(conn,mode=None):
         saved=read_state(conn);saved['confirmed']=selected['variant'];write_state(conn,saved)
     return rows
 
-def model_results(conn):
+def model_results(conn, *, evaluate=True):
     from . import practice_evidence
-    practice_evidence.begin(conn,'basic','evaluate')
+    if evaluate:practice_evidence.begin(conn,'basic','evaluate')
     models=model_rows(conn);metrics=[];details={}
     for item in models:
         mode=item['variant']
-        if item['is_current']:metrics.extend(run_model(conn,'EVALUATE',mode))
+        if evaluate and item['is_current']:metrics.extend(run_model(conn,'EVALUATE',mode))
         details[mode]=query(conn,'model_details.sql',model_name=item['model_name'])
     for model in models:
-        if model['is_current']:practice_evidence.record(conn,'basic','evaluate',model['variant'],[r for r in metrics if r['variant']==model['variant']])
+        if evaluate and model['is_current']:practice_evidence.record(conn,'basic','evaluate',model['variant'],[r for r in metrics if r['variant']==model['variant']])
     return {'models':models,'metrics':metrics,'details':details}
 
 def status(conn):

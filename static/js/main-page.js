@@ -44,6 +44,10 @@ async function loadMainConnection(){
     text('connection','Oracle 연결됨');$('connection').className='pill good';
   }catch(error){
     if(ticket!==mainConnectionRequest||generation!==sessionGeneration||owner!==person?.db_user)return;
+    if(error.status===409){
+      text('main-connection-message',error.message);text('connection','다시 확인');$('connection').className='pill';
+      return;
+    }
     $('main-account').dataset.connection='failure';
     text('main-connection-message','연결 확인 실패 · '+error.message);
     text('connection','DB 조회 실패');$('connection').className='pill bad';

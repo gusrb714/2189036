@@ -32,6 +32,5 @@
   },
   "git.autoRepositoryDetection": false,
   "git.decorations.enabled": true,
-  "problems.decorations.enabled": false,
-  "python-envs.defaultEnvManager": "ms-python.python:system"
+  "problems.decorations.enabled": false
 }

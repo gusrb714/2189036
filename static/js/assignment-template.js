@@ -4,7 +4,7 @@ let assignmentSchemaRequest=0;
 let assignmentPhase='unchecked';
 const assignmentKey=document.querySelector('[data-assignment]')?.dataset.assignment;
 const missionDatasets=JSON.parse($('mission-dataset-catalog')?.textContent||'[]');
-let missionSelectionCurrent='',missionSelectionOwner='',missionSelectionVersion=0,missionSelectionSaving=false;
+let missionSelectionCurrent='',missionSelectionVersion=0,missionSelectionSaving=false;
 let missionCsvKey='',missionCsvKind='training',missionCsvPage=1,missionCsvPages=1,missionCsvRequest=0;
 const assignmentActions=['assignment-import','assignment-data-refresh','assignment-prepare','assignment-prepared-data','assignment-train','assignment-evaluate','assignment-predict','assignment-initial','assignment-retrain','assignment-delete-model','assignment-prediction-import','assignment-prediction-data'];
 const assignmentResultDefaults={
@@ -28,9 +28,10 @@ function renderAssignmentControls(){
   for(const id of ['assignment-check','assignment-model-link','assignment-prediction-link','assignment-save'])controlState(id,!person?'로그인이 필요합니다.':assignmentBusy||assignmentPhase==='loading'?'DB 작업 중입니다. 완료 후 다시 확인할 수 있습니다.':'','SQL Developer에서 실행·COMMIT → SQL 실행 결과 연계 → 현황 확인','assignment-readiness-summary');
   $('assignment-connection')?.querySelectorAll('input').forEach(input=>input.disabled=assignmentBusy);
   for(const id of ['assignment-mode','assignment-predict-mode','assignment-preparation-mode','assignment-prepared-source-kind','mission-dataset'])if($(id))$(id).disabled=assignmentBusy;
-  document.querySelectorAll('[data-mission-choice]').forEach(button=>button.disabled=assignmentBusy||missionSelectionSaving);
-  if($('mission-dataset'))$('mission-dataset').disabled=assignmentBusy||missionSelectionSaving;
-  controlState('clear-mission-selection',assignmentBusy||missionSelectionSaving||!missionSelectionCurrent?'선택한 미션이 없거나 저장 중입니다.':'','선택 해제 · DB는 유지');
+  const selectionBusy=assignmentBusy||missionSelectionSaving||assignmentPhase==='loading';
+  document.querySelectorAll('[data-mission-choice]').forEach(button=>button.disabled=selectionBusy);
+  if($('mission-dataset'))$('mission-dataset').disabled=selectionBusy;
+  controlState('clear-mission-selection',selectionBusy||!missionSelectionCurrent?'선택한 미션이 없거나 확인·저장 중입니다.':'','선택 해제 · DB는 유지');
   const prepMode=selectedMode('assignment-preparation-mode'),prep=assignmentState?.preparation?.[prepMode];
   const prepCounts=prep?.rows?number(prep.rows)+'행 · 학습 제공 '+number(prep.fit_rows)+'행 · TEST '+number(prep.test_rows)+'행':'전처리 데이터 없음';
   text('assignment-prepared-status',reason||prepMode+' · '+prepCounts+(prep?.rows?(prep.ready?' · 웹 연계 확인 완료':' · DB 데이터 있음 · 웹 연계 확인 필요'):' · 직접 SQL로 전처리한 뒤 조회·연계하세요.')+(prep?.rows&&!prep.fit_rows?' · 학습 제공 행이 없습니다.':'')+(prep?.rows&&!prep.test_rows?' · TEST 평가 행이 없습니다.':''));
@@ -119,7 +120,8 @@ async function importAssignmentCsv(button,prediction=false){
       if(generation!==sessionGeneration||owner!==person?.db_user)return;
       if(prediction){assignmentPreviousPrediction=null;clearAssignmentResults(['assignment-input-rows','assignment-predictions']);}
       else{assignmentScores={};assignmentPreviousPrediction=null;clearAssignmentResults();renderAssignmentComparison();}
-      try{await loadAssignmentReadiness();}catch{notice(result.message+' · 적재는 완료됐습니다. 현황에서 DB 상태를 다시 확인하세요.');return;}
+      try{await loadAssignmentReadiness();}catch{if(generation===sessionGeneration)notice(result.message+' · 적재는 완료됐습니다. 현황에서 DB 상태를 다시 확인하세요.');return;}
+      requireCurrentSession(generation);
       text(prediction?'assignment-prediction-file-state':'assignment-file-state',file.name+' · '+number(result.loaded_rows)+'행 적재 완료');
       notice(result.message+'\n'+result.table+(prediction?'':'\n전처리·학습을 직접 실행한 뒤 현황에서 연계 확인하세요.'));
     },{mutation:true});
@@ -161,7 +163,7 @@ function resetAssignmentWorkspace(){
   setAssignmentBadge('확인 전');if($('assignment-diagnostic'))$('assignment-diagnostic').hidden=true;
   setAssignmentConnection('DB 연결 확인 필요');
   clearAssignmentFiles();
-  if(assignmentKey==='mission'){++missionSelectionVersion;missionSelectionOwner='';missionSelectionSaving=false;selectMissionDataset('');++missionCsvRequest;if($('mission-csv-dialog').open)HelpWindow.close($('mission-csv-dialog'));$('mission-csv-rows').replaceChildren();}
+  if(assignmentKey==='mission'){++missionSelectionVersion;missionSelectionSaving=false;selectMissionDataset('');++missionCsvRequest;if($('mission-csv-dialog').open)HelpWindow.close($('mission-csv-dialog'));$('mission-csv-rows').replaceChildren();}
   assignmentNext('과제 준비 상태를 확인하세요','로그인 후 본인 계정의 테이블과 프로시저를 조회합니다.','home','테이블·프로시저 확인');
   renderAssignmentControls();
 }
@@ -184,20 +186,20 @@ function renderAssignmentReadiness(result){
   const prepared=result.ready&&['RAW','CLEAN'].some(mode=>result.preparation?.[mode]?.ready);
   assignmentNext(!result.ready?'객체를 준비하면 연결됩니다':prepared?'모델 최신 상태와 TEST 결과를 확인하세요':'전처리값을 준비하세요',!result.ready?'생성 SQL을 본인 데이터에 맞게 수정 → 같은 계정에서 F5 실행 → 위의 테이블·프로시저 확인':prepared?'SQL Developer에서 FIT_YN=Y TRAIN으로 모델을 생성·재학습한 뒤 현황에서 연계 확인하고 같은 TEST로 평가합니다.':'SQL Developer에서 RAW 또는 CLEAN 전처리·학습을 실행하고 FIT_YN을 확인한 뒤 현황에서 연계 확인을 누르세요.',!result.ready?'home':prepared?'models':'data',!result.ready?('연결 상태·오류 상세'):prepared?'모델 생성·비교로 이동':'학습데이터로 이동');
 }
-async function loadAssignmentReadiness(includeEvidence=false){
-  if(!assignmentKey||!person)return;
-  await restoreMissionSelection();
-  if(!person)return;
+async function loadAssignmentReadiness(){
+  if(!assignmentKey||!person||assignmentPhase==='loading')return;
   if(typeof clearPracticeEvidence==='function')clearPracticeEvidence('현재 과제 상태를 확인하고 있습니다.');
-  const version=++assignmentReadinessVersion;
+  const version=++assignmentReadinessVersion,generation=sessionGeneration;
   assignmentState=null;assignmentPhase='loading';assignmentReadinessDiagnostic=null;renderAssignmentControls();setAssignmentBadge('확인 중','loading');
+  if(assignmentKey==='mission'&&!missionSelectionCurrent)text('mission-selection-note','DB에서 저장된 미션 선택을 확인하고 있습니다.');
   setAssignmentConnection('DB 조회 중');
   text('assignment-readiness-summary','본인 계정의 테이블·프로시저·인자 규약을 조회하고 있습니다.');
   assignmentEmpty('assignment-readiness-table','실제 DB 메타데이터를 조회하고 있습니다.');
   if($('assignment-diagnostic'))$('assignment-diagnostic').hidden=true;
   try{
     const result=await api(`/api/assignments/${assignmentKey}/status?include_evidence=1`);
-    if(version!==assignmentReadinessVersion||!person)return;
+    if(version!==assignmentReadinessVersion||generation!==sessionGeneration||!person)return;
+    if(assignmentKey==='mission')selectMissionDataset(result.mission.selected);
     assignmentState=result;assignmentPhase='ready';
     if(result.practice&&typeof renderPracticeEvidence==='function')renderPracticeEvidence(result.practice);
     assignmentReadinessDiagnostic=result.diagnostic;
@@ -208,15 +210,18 @@ async function loadAssignmentReadiness(includeEvidence=false){
     renderAssignmentComparison();
     renderAssignmentReadiness(result);
   }catch(error){
-    if(version!==assignmentReadinessVersion||!person)return;
+    if(version!==assignmentReadinessVersion||generation!==sessionGeneration||!person)return;
     const disconnected=error.diagnostic?.category==='connection';
-    const connected=error.diagnostic?.db_connected===true||assignmentState?.connected===true;
+    const connected=error.diagnostic?.db_connected===true;
+    const retryMessage=error.status===409?'다른 DB 작업이 진행 중입니다. 완료 후 다시 확인하세요.':'DB 준비 상태를 확인하지 못했습니다. 잠시 후 다시 확인하세요.';
     assignmentState=null;assignmentPhase='error';assignmentReadinessDiagnostic=error.diagnostic;
+    if(typeof clearPracticeEvidence==='function')clearPracticeEvidence(retryMessage);
+    if(assignmentKey==='mission'&&!missionSelectionCurrent)text('mission-selection-note','저장된 미션 선택을 확인하지 못했습니다. 최종 현황에서 다시 확인하세요.');
     assignmentScores={};renderAssignmentComparison();
     clearAssignmentResults();clearAssignmentFiles();setAssignmentBadge(disconnected?'DB 접속 실패':'확인 미완료','error');
     setAssignmentConnection(disconnected?'DB 접속 실패':connected?'DB 연결됨':'서버 응답 확인 필요',disconnected?'bad':connected?'good':'');
     text('assignment-readiness-summary',disconnected?'DB에 접속하지 못했습니다. 접속 안내를 확인한 뒤 다시 시도하세요.':connected?'DB에는 접속했습니다. 객체 조회 중 문제가 발생해 준비 상태를 확인하지 못했습니다.':'요청을 완료하지 못했습니다. 잠시 후 다시 확인하세요.');
-    assignmentEmpty('assignment-readiness-table','현재 상태를 확인하지 못해 이전 조회 결과를 지웠습니다.');
+    assignmentEmpty('assignment-readiness-table',retryMessage);
     if($('assignment-diagnostic'))$('assignment-diagnostic').hidden=!assignmentReadinessDiagnostic;
     text('assignment-diagnostic','연결 상태·오류 상세');
     assignmentNext(disconnected?'DB 접속을 확인하세요':'테이블·프로시저 확인을 다시 실행하세요',error.diagnostic?.title||error.message,'home','다시 확인');
@@ -224,9 +229,10 @@ async function loadAssignmentReadiness(includeEvidence=false){
   }finally{renderAssignmentControls();}
 }
 async function assignmentTask(button,action,file,variant=selectedMode(action==='predict'?'assignment-predict-mode':['prepare','prepared-data'].includes(action)?'assignment-preparation-mode':'assignment-mode')){
-  if(assignmentBusy||(['data','prediction-data'].includes(action)?assignmentTableUnavailable(action==='prediction-data'):!assignmentState?.ready))return;
+  if(!person||assignmentBusy||missionSelectionSaving||(['data','prediction-data'].includes(action)?assignmentTableUnavailable(action==='prediction-data'):!assignmentState?.ready))return;
+  const version=assignmentReadinessVersion,generation=sessionGeneration,mission=missionSelectionCurrent;
   if(action==='predict'&&!await askConfirmation(`${variant} 모델과 적재된 예측 입력으로 예측을 실행할까요?`,{title:'예측 실행',accept:'실행',opener:button}))return;
-  const version=assignmentReadinessVersion;
+  if(!person||generation!==sessionGeneration||version!==assignmentReadinessVersion||mission!==missionSelectionCurrent||assignmentBusy)return;
   if(action==='predict')$('assignment-proof-return').hidden=true;
   assignmentBusy=true;renderAssignmentControls();
   const target={data:'assignment-data',prepare:'assignment-prepared-rows','prepared-data':'assignment-prepared-rows','prediction-data':'assignment-input-rows',evaluate:'assignment-evaluation',train:'assignment-evaluation','initial-train':'assignment-evaluation',retrain:'assignment-evaluation','delete-model':'assignment-evaluation',predict:'assignment-predictions'}[action];
@@ -235,7 +241,7 @@ async function assignmentTask(button,action,file,variant=selectedMode(action==='
   else if(target)assignmentEmpty(target,'요청한 작업을 처리하고 있습니다.','처리 중');
   if(['prepare','train','initial-train','retrain','delete-model'].includes(action))clearAssignmentResults(['assignment-predictions']);
   try{await task(button,async()=>{
-    let body={variant,...(assignmentKey==='mission'?{mission:missionSelectionCurrent}:{})},url=`/api/assignments/${assignmentKey}/${action}`;
+    let body={variant,...(assignmentKey==='mission'?{mission}:{})},url=`/api/assignments/${assignmentKey}/${action}`;
     const sourceKind=$('assignment-prepared-source-kind')?.value||'TRAIN';if(action==='prepared-data')body.source_kind=sourceKind;
     if(file){body=upload(file);body.append('variant',variant);url+='/csv';}
     try{
@@ -253,16 +259,16 @@ async function assignmentTask(button,action,file,variant=selectedMode(action==='
       if(action==='predict')assignmentNext('현황에서 최종 성공 여부를 확인하세요','각 단계의 작업 상태와 최종 실습 현황에서 모든 성공 기준을 확인하세요.','home','최종 현황 확인');
       if(result.message&&!['data','prepared-data','prediction-data'].includes(action))notice(result.message);
     }catch(error){if(!person||version!==assignmentReadinessVersion)return;if(target)assignmentEmpty(target,'작업에 실패했습니다. 알림의 안내를 확인하세요.','실행 실패');throw error;}
-  },{mutation:!['data','prepared-data','prediction-data','evaluate'].includes(action),feedback:!['data','prepared-data','prediction-data'].includes(action)});}finally{if(['evaluate','predict'].includes(action)&&typeof syncPracticeEvidence==='function')await syncPracticeEvidence();assignmentBusy=false;renderAssignmentControls();}
+  },{mutation:!['data','prepared-data','prediction-data','evaluate'].includes(action),feedback:!['data','prepared-data','prediction-data'].includes(action)});}finally{if(generation===sessionGeneration&&['evaluate','predict'].includes(action)&&typeof syncPracticeEvidence==='function')await syncPracticeEvidence();assignmentBusy=false;renderAssignmentControls();}
 }
 async function confirmAssignmentLink(button){
-  if(assignmentBusy||!person)return;
-  const mission=missionSelectionCurrent,owner=missionSelectionIdentity();
+  if(assignmentBusy||!person||assignmentPhase==='loading'||missionSelectionSaving)return;
+  const mission=missionSelectionCurrent,generation=sessionGeneration,version=assignmentReadinessVersion;
   if(!await askConfirmation('DB에 저장된 테이블·전처리·모델 상태를 검증하여 웹 연계 정보를 저장할까요? RAW/CLEAN 전처리 데이터와 현재 원본·프로시저를 대조합니다. 데이터 적재·전처리·학습을 다시 실행하지 않습니다.',{title:'SQL 실행 결과 연계',accept:'확인·연계 저장',opener:button}))return;
-  if(owner!==missionSelectionIdentity()||mission!==missionSelectionCurrent)return;
+  if(generation!==sessionGeneration||version!==assignmentReadinessVersion||mission!==missionSelectionCurrent||assignmentBusy)return;
   assignmentBusy=true;renderAssignmentControls();
   try{
-    await task(button,async()=>{await api('/api/assignments/'+assignmentKey+'/link',assignmentKey==='mission'?{mission}:{});await loadAssignmentReadiness(true);notice('SQL 실행 결과를 웹에 연계했습니다. 최종 현황도 갱신했습니다.');},{feedback:false});
+    await task(button,async()=>{await api('/api/assignments/'+assignmentKey+'/link',assignmentKey==='mission'?{mission}:{});await loadAssignmentReadiness();requireCurrentSession(generation);notice('SQL 실행 결과를 웹에 연계했습니다. 최종 현황도 갱신했습니다.');},{feedback:false});
   }finally{assignmentBusy=false;renderAssignmentControls();}
 }
 on('assignment-check','click',event=>confirmAssignmentLink(event.currentTarget));
@@ -287,7 +293,7 @@ on('assignment-mode','change',renderAssignmentControls);
 on('assignment-predict-mode','change',()=>{clearAssignmentResults(['assignment-predictions']);text('assignment-prediction-comparison','');renderAssignmentControls();});
 document.addEventListener('click',event=>{
   const button=event.target.closest('[data-assignment-tab],[data-step-next]');if(!button)return;
-  if(assignmentBusy){notice('DB 작업 완료 후 단계를 바꾸세요.');return;}
+  if(assignmentBusy||missionSelectionSaving){notice('DB 작업 완료 후 단계를 바꾸세요.');return;}
   const tab=button.dataset.assignmentTab||button.dataset.stepNext,active=document.querySelector('.assignment-tabs [aria-current="step"]')?.dataset.assignmentTab;
   document.querySelectorAll('[data-assignment-panel]').forEach(panel=>panel.hidden=panel.dataset.assignmentPanel!==tab);
   document.querySelectorAll('.assignment-tabs [data-assignment-tab]').forEach(item=>item.setAttribute('aria-current',item.dataset.assignmentTab===tab?'step':'false'));
@@ -303,7 +309,10 @@ function missionFieldRoles(item){
 }
 function selectMissionDataset(key){
     const previous=missionSelectionCurrent,item=missionDatasets.find(entry=>entry.key===key);missionSelectionCurrent=item?.key||'';
-    if(previous!==missionSelectionCurrent){clearAssignmentFiles();if(typeof clearPracticeEvidence==='function')clearPracticeEvidence('선택 미션과 DB 적용 상태를 다시 확인하세요.');}
+    if(previous!==missionSelectionCurrent){
+      clearAssignmentFiles();assignmentScores={};assignmentPreviousPrediction=null;clearAssignmentResults();
+      if(typeof clearPracticeEvidence==='function')clearPracticeEvidence('선택 미션과 DB 적용 상태를 다시 확인하세요.');
+    }
     if($('mission-dataset'))$('mission-dataset').value=item?.key||'';
     $('mission-preview-selected').hidden=!item;$('mission-variable-summary').hidden=!item;
     const roles=missionFieldRoles(item);text('mission-key-fields',roles.key);text('mission-feature-fields',roles.features);text('mission-target-fields',roles.target);
@@ -320,33 +329,22 @@ function selectMissionDataset(key){
     text('mission-baseline',item?.baseline?`배포 전 실제 검증 RAW 정확도 ${item.baseline.raw_accuracy}% · TEST ${item.baseline.test_rows}행 · Decision Tree / PREP_AUTO ON / 깊이 ${item.baseline.max_depth} / 최소 잎 ${item.baseline.min_percent_node}%. 본인 설정의 성능이나 정제 후 향상은 보장하지 않습니다.`:item?'이 미션의 배포 전 Oracle 학습·성능 검증은 아직 실행하지 않았습니다. 본인 프로시저로 학습하고 고정 TEST로 평가하세요.':'');
 }
 function missionSelectionIdentity(){return person?JSON.stringify([person.student_id,person.db_user]):'';}
-async function restoreMissionSelection(){
-  if(assignmentKey!=='mission'||!person)return;
-  const owner=missionSelectionIdentity();if(missionSelectionOwner===owner)return;
-  const version=++missionSelectionVersion;selectMissionDataset('');
-  try{
-    const result=await api('/api/assignments/mission/selection');
-    if(version!==missionSelectionVersion||owner!==missionSelectionIdentity())return;
-    missionSelectionOwner=owner;selectMissionDataset(result.key);
-  }catch(error){if(version===missionSelectionVersion&&person)notice('저장된 미션 선택을 불러오지 못했습니다. '+error.message,true);}
-}
 async function saveMissionSelection(key){
-  if(!person||assignmentBusy||missionSelectionSaving||key===missionSelectionCurrent)return;
-  const owner=missionSelectionIdentity(),previous=missionSelectionCurrent,version=++missionSelectionVersion;let saved=false;
-  missionSelectionSaving=true;selectMissionDataset(key);renderAssignmentControls();
-  $('mission-dataset').disabled=true;
+  if($('mission-dataset'))$('mission-dataset').value=missionSelectionCurrent;
+  if(!person||assignmentBusy||missionSelectionSaving||assignmentPhase==='loading'||key===missionSelectionCurrent)return;
+  const owner=missionSelectionIdentity(),version=++missionSelectionVersion;let saved=false;
+  missionSelectionSaving=true;renderAssignmentControls();
   try{
     const item=missionDatasets.find(entry=>entry.key===key);
     const approved=await askConfirmation((item?.title||'미션 선택 해제')+' 상태를 저장할까요? 선택만 저장하며 DB 객체와 데이터는 변경하지 않습니다.',{title:'미션 선택 저장',accept:'선택 저장'});
     if(version!==missionSelectionVersion||owner!==missionSelectionIdentity())return;
-    if(!approved){selectMissionDataset(previous);return;}
+    if(!approved)return;
     const result=await api('/api/assignments/mission/selection',{key});
     if(version!==missionSelectionVersion||owner!==missionSelectionIdentity())return;
-    saved=true;missionSelectionOwner=owner;selectMissionDataset(result.key);
-    assignmentScores={};assignmentPreviousPrediction=null;clearAssignmentResults();renderAssignmentComparison();
-    await loadAssignmentReadiness(true);
+    saved=true;selectMissionDataset(result.key);
+    await loadAssignmentReadiness();
   }catch(error){
-    if(version===missionSelectionVersion&&owner===missionSelectionIdentity()){if(!saved)selectMissionDataset(previous);notice((saved?'선택은 저장됐습니다. 현황을 다시 확인하세요. ':'미션 선택을 저장하지 못했습니다. ')+error.message,true);}
+    if(version===missionSelectionVersion&&owner===missionSelectionIdentity())notice((saved?'선택은 저장됐습니다. 현황을 다시 확인하세요. ':'미션 선택을 저장하지 못했습니다. ')+error.message,true);
   }finally{
     if(version===missionSelectionVersion){missionSelectionSaving=false;renderAssignmentControls();}
   }
@@ -481,6 +479,9 @@ async function showCustomSchema(kind='training'){
   }catch(error){if(ticket===assignmentSchemaRequest&&owner===person?.db_user)text('assignment-schema-status',error.message);}
 }
 on('close-assignment-schema','click',()=>HelpWindow.close($('assignment-schema-dialog')));
+on('assignment-schema-dialog','close',event=>{
+  if(!event.currentTarget.open&&!HelpWindow.isMinimized(event.currentTarget))++assignmentSchemaRequest;
+});
 document.addEventListener('click',event=>{
   const preview=event.target.closest('[data-custom-preview]');
   if(preview){document.querySelector('[data-assignment-tab="data"]').click();$('assignment-data-refresh').click();}

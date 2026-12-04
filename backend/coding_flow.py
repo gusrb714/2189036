@@ -354,13 +354,14 @@ def _followups(flow,operation,page):
             _unique(flow,'sql',_whole('sql/queries/'+filename,'화면 갱신 SQL · '+filename,'후속 화면 조회에서 사용합니다. 조건부 호출은 해당 서비스 함수에서 확인하세요.'))
     if 'loadModels' in actions:
         _unique(flow,'event',_js_function('static/js/main.js','renderModels'))
+    if 'loadModels' in actions and operation!='status':
         _unique(flow,'database',_python('backend/service.py','run_model','후속 TEST 평가 · 프로시저 호출','조회한 모델 중 최신 상태인 RAW/CLEAN 각각에 EVALUATE를 호출합니다.'))
         _unique(flow,'sql',_whole('sql/queries/call_classifier.sql','화면 갱신 · EVALUATE 호출','loadModels → model_results에서 최신 상태인 RAW/CLEAN 모델마다 EVALUATE를 바인드합니다. 주 작업에서 선택한 모델 하나로 제한하지 않습니다.'))
         from .coding_help import oracle_sections
         for section in oracle_sections('evaluate','BOTH','basic',source=_text('sql/classifier.sql')):
             _unique(flow,'sql',_source(section['path'],section['line'],section['end_line'],'후속 TEST 평가 · '+section['title'],
                     'model_results가 최신 상태인 RAW/CLEAN 모델에만 각각 EVALUATE를 호출합니다. 로컬 정의와 DB 적용 버전은 다를 수 있습니다.'))
-        flow['summary']+=' 작업 후 화면 갱신에서 최신 상태인 RAW/CLEAN 모델을 각각 TEST 평가합니다.'
+        flow['summary']+=' 모델 작업이 성공하면 최신 RAW/CLEAN 모델을 각각 TEST 평가합니다.'
 
 def _confirmation(flow):
     event=next(stage for stage in flow['stages'] if stage['id']=='event')

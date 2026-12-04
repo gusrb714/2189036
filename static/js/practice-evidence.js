@@ -140,6 +140,10 @@ function clearPracticeEvidence(message='현재 상태를 다시 확인하세요.
 function renderPracticeEvidence(result){
  const root=$('practice-proof');if(!root||!person||!result)return;
  if(result.student?.student_id!==person.student_id||result.student?.db_user!==person.db_user)return;
+ if(result.assignment==='mission'&&typeof result.mission_key==='string'&&result.mission_key!==missionSelectionCurrent){
+  clearPracticeEvidence('저장된 미션 선택이 바뀌었습니다. 최종 현황에서 다시 확인하세요.');
+  return;
+ }
  ++practiceEvidenceVersion;closePracticeDetail(false);practiceEvidenceResult=result;root.dataset.state=result.complete?'success':'pending';
  $('practice-seal').disabled=false;
  text('practice-proof-topic',result.title+(result.mission_title?' · '+result.mission_title:''));
@@ -169,6 +173,13 @@ function renderPracticeEvidence(result){
 async function verifyPracticeEvidence(){
  if(!person||practiceEvidenceBusy)return;
  if(basicWorkspace?basicMutationBusy()||refreshing:typeof assignmentBusy!=='undefined'&&(assignmentBusy||assignmentPhase==='loading'))return;
+ if(!basicWorkspace&&assignmentKey==='mission'){
+  if(missionSelectionSaving)return;
+  practiceEvidenceBusy=true;
+  try{await task(null,loadAssignmentReadiness,{feedback:false});}
+  finally{practiceEvidenceBusy=false;$('practice-verify').disabled=!person;}
+  return;
+ }
  practiceEvidenceBusy=true;clearPracticeEvidence('현재 DB 상태와 성공 결과를 확인하고 있습니다.');
  const version=practiceEvidenceVersion,generation=sessionGeneration,key=basicWorkspace?'basic':document.querySelector('.assignment-workspace')?.dataset.assignment;
  try{
@@ -176,7 +187,7 @@ async function verifyPracticeEvidence(){
   if(version!==practiceEvidenceVersion||generation!==sessionGeneration||!person)return;
   renderPracticeEvidence(result);
  }catch(error){
-  if(generation!==sessionGeneration)return;
+  if(version!==practiceEvidenceVersion||generation!==sessionGeneration)return;
   clearPracticeEvidence('최종 확인 실패 · 다시 확인하세요.');operationNotice(error);
  }finally{practiceEvidenceBusy=false;if($('practice-verify'))$('practice-verify').disabled=!person;}
 }

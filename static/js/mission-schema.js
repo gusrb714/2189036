@@ -43,6 +43,9 @@ function openMissionSchema(key){
   HelpWindow.open($('mission-schema-dialog'),{reset:true});$('mission-schema-dialog').scrollTop=0;
 }
 on('close-mission-schema','click',()=>HelpWindow.close($('mission-schema-dialog')));
+on('mission-schema-dialog','close',event=>{
+  if(!event.currentTarget.open&&!HelpWindow.isMinimized(event.currentTarget)){++missionSchemaRequest;missionSchemaSql='';}
+});
 on('copy-mission-schema','click',async()=>{
   if(!missionSchemaSql)return;
   try{await navigator.clipboard.writeText(missionSchemaSql);text('mission-schema-copy-status','전체 SQL을 복사했습니다. 발급 계정의 새 워크시트에서 선택 해제 → F5 실행하고 첫 계정 검사부터 성공했는지 확인하세요.');}

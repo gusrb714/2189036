@@ -11,14 +11,14 @@
 <script src="/static/js/help-window.js?v=20261119-workspace-design-v2" defer></script>
 <script src="/static/js/layer-message.js?v=20261118-guidance-v4" defer></script>
 <script src="/static/js/request-progress.js?v=20261119-feedback-v1" defer></script>
-<script src="/static/js/main.js?v=20261120-work-sequence-v1" defer></script>
-{% if active=='main' %}<link rel="stylesheet" href="/static/css/main-page.css?v=20261119-main-width-v1"><script src="/static/js/main-page.js?v=20261119-main-login-v1" defer></script>{% endif %}
+<script src="/static/js/main.js?v=20261127-button-recovery" defer></script>
+{% if active=='main' %}<link rel="stylesheet" href="/static/css/main-page.css?v=20261119-main-width-v1"><script src="/static/js/main-page.js?v=20261127-button-recovery" defer></script>{% endif %}
 {% if is_basic %}<script src="/static/js/basic-dataset.js?v=20261119-csv-stable-view-v1" defer></script>{% endif %}
-{% if is_basic or is_assignment %}<script src="/static/js/practice-evidence.js?v=20261120-object-ready-v1" defer></script>{% endif %}
-<script src="/static/js/execution-dialog.js?v=20261120-work-sequence-v1" defer></script>
+{% if is_basic or is_assignment %}<script src="/static/js/practice-evidence.js?v=20261127-mission-status" defer></script>{% endif %}
+<script src="/static/js/execution-dialog.js?v=20261127-button-recovery" defer></script>
 {% if active=='mission' %}<script src="/static/js/mission-learning.js?v=20261119-missions12-v1" defer></script>{% endif %}
-{% if is_assignment %}<script src="/static/js/assignment-template.js?v=20261120-object-ready-v1" defer></script>{% endif %}
-{% if active=='mission' %}<script src="/static/js/mission-schema.js?v=20261120-schema-entry-v1" defer></script>{% endif %}
+{% if is_assignment %}<script src="/static/js/assignment-template.js?v=20261127-button-recovery" defer></script>{% endif %}
+{% if active=='mission' %}<script src="/static/js/mission-schema.js?v=20261127-button-recovery" defer></script>{% endif %}
 </head>
 <body data-ui="research-desk" data-auth="checking" data-page="{{ active }}" data-basic="{{ 'true' if is_basic else 'false' }}">
 <section id="auth-check" class="auth-check" aria-label="화면 준비"><div><strong class="auth-check-brand">oml<span>.</span></strong><p id="auth-check-message" role="status">로그인 상태를 확인하고 있습니다.</p><div class="loading-track" role="progressbar" aria-label="화면 준비 중"><span></span></div><button type="button" id="auth-check-retry" class="secondary" hidden>다시 확인</button></div></section>

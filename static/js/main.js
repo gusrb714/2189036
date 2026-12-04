@@ -33,6 +33,7 @@ let instructorLectureUrl=null;
 let predictionChoice=null;
 let predictionStorage=null, selectedPrediction=null, predictionImporting=false, predictionRunning=false, modelBusy=false, refreshing=false, predictionContext='';
 let preparation={},preparedStorage=null,preparing=false,preparedRequest=0;
+let rowsRequest=0;
 let statusPhase='auth', statusCheckedAt=null, identityOrigin=null;
 let basicObjects=[];
 let dictionaryRequest=0,dictionaryStamp='',dictionaryBusy=false;
@@ -157,6 +158,9 @@ function presentMessage(message,state='info',markup=null){
   const additional=normalized(content.textContent)!==normalized(title);
   actionStatus(title,state,additional?content:null);
 }
+function requireCurrentSession(generation){
+  if(generation!==sessionGeneration)throw new DOMException('세션이 변경되었습니다.','AbortError');
+}
 async function api(path,body){
   const options={credentials:'same-origin',headers:{}};
   if(body!==undefined){options.method='POST';options.headers['X-CSRF-Token']=csrf;if(body instanceof FormData)options.body=body;else{options.headers['Content-Type']='application/json';options.body=JSON.stringify(body);}}
@@ -166,15 +170,16 @@ async function api(path,body){
   try{
   const response=await fetch(path,options);let data;
   try{data=await response.json();}catch{throw new Error('서버 응답을 확인할 수 없습니다.');}
+  requireCurrentSession(generation);
   if(!response.ok){if(response.status===401&&generation===sessionGeneration&&!signingOut){endSession(data.code==='SESSION_TIMEOUT');}const error=new Error(typeof data.error==='string'?data.error:'입력값 또는 실행 상태를 확인하세요.');error.diagnostic=data.diagnostic;error.status=response.status;throw error;}
-  if(generation!==sessionGeneration)return data;
   if(typeof rememberCodingQuery==='function')rememberCodingQuery(queryContext,data);
   if(path==='/api/identity'||path==='/api/logout'){++sessionGeneration;sessionDeadline=0;sessionObservedAt=0;}
   observeSession(data,response);
   if(data.csrf)csrf=data.csrf;
   if(Object.hasOwn(data,'instructor_lecture_url'))instructorLectureUrl=data.instructor_lecture_url;
   return data;
-  }finally{window.RequestProgress?.end(progress);}
+  }catch(error){requireCurrentSession(generation);throw error;}
+  finally{window.RequestProgress?.end(progress);}
 }
 
 function loginPayload(studentId,name,password){
@@ -285,6 +290,7 @@ function diagnosticMarkup(d,message){
     (d.sources?.length?d.sources.map(key=>'<button type="button" class="secondary" data-source="'+esc(key)+'">'+(key.endsWith('-tables')?'테이블 SQL 전체 보기':key.endsWith('-procedure')?'프로시저 SQL 전체 보기':key==='assignment-backend'?'웹 연결 설정 보기':key==='assignment-guide'?'구현 안내 소스 보기':'관련 소스 보기')+'</button>').join(''):'')+'</div>';
 }
 function operationNotice(error){
+  if(error.name==='AbortError')return;
   const diagnostic=error.diagnostic,state=diagnostic?.category==='objects'||['ASSIGNMENT-NOT-READY','OBJECT-NOT-READY'].includes(diagnostic?.code)?'warning':'error';
   const extra=diagnostic&&(diagnostic.steps?.length||diagnostic.locations?.length||diagnostic.commands?.length||diagnostic.examples?.length||diagnostic.sources?.length||diagnostic.procedure||diagnostic.message&&diagnostic.message!==diagnostic.title);
   presentMessage(diagnostic?.title||error.message,state,extra?diagnosticMarkup(diagnostic,error.message):null);
@@ -376,7 +382,7 @@ async function importTraining(mode,button){
   importing=true;const buttons=['import-submit','replace-training','recreate-training','choose-sample','preview'];buttons.forEach(id=>$(id).disabled=true);
   try{await task(button,async()=>{const data=upload(file);data.append('mode',mode);let result;
     try{result=await api('/api/data/import',data);}catch(error){
-      if(mode==='recreate'){
+      if(mode==='recreate'&&error.name!=='AbortError'){
         rows=[];table('data-table',[]);table('prepared-data',[]);resetPredictionResults();clearModelDictionary();
         try{await loadStatus();}catch{}
       }
@@ -509,7 +515,7 @@ function resetRemoteState(){
   labHistory=[];labSeen.clear();previousPrediction=null;history=[];table('history',[]);table('model-lab-history',[]);
   clearModelDictionary();
   if($('model-add-file')){$('model-add-file').value='';text('model-add-file-name','새 CASE_ID · Y/TRAIN만 · 최대 5,000행 / 2 MiB');}
-  state={};models=[];storage=null;predictionStorage=null;preparation={};preparedStorage=null;basicObjects=[];initialized=false;++preparedRequest;table('prepared-data',[]);renderPreparation();predictionContext='';rows=[];
+  state={};models=[];storage=null;predictionStorage=null;preparation={};preparedStorage=null;basicObjects=[];initialized=false;++preparedRequest;++rowsRequest;table('prepared-data',[]);renderPreparation();predictionContext='';rows=[];
   for(const id of ['run','prediction-model-select','train-both','add-row'])if($(id))$(id).disabled=true;
   document.querySelectorAll('[data-train],[data-confirm]').forEach(button=>button.disabled=true);
   for(const id of ['storage-rows','storage-object','storage-created','prediction-storage-rows','prediction-storage-object','prediction-storage-loaded','prediction-model'])text(id,'—');
@@ -584,17 +590,28 @@ async function loadStatus(){
       if(predictionContext&&context!==predictionContext)resetPredictionResults();predictionContext=context;
     }
     text('data-quality',`TRAIN ${number(state.train_rows)}행 · TEST ${number(state.test_rows)}행 · 미사용 ${number(state.disabled_rows)}행. 원본 오류는 CSV 미리보기에서 확인하세요.`);
-  }catch(error){resetRemoteState();text('connection',person?'DB 조회 실패':'로그인 필요');$('connection').className='pill'+(person?' bad':'');renderOverview(person?'error':'auth');throw error;}
+  }catch(error){
+    if(error.name==='AbortError')throw error;
+    resetRemoteState();text('connection','DB 조회 실패');$('connection').className='pill bad';renderOverview('error');
+    if(typeof clearPracticeEvidence==='function')clearPracticeEvidence('DB 상태를 확인하지 못했습니다. 잠시 후 다시 확인하세요.');
+    throw error;
+  }
   finally{renderBasicControls();}
 }
 async function loadRows(){
+  const request=++rowsRequest;
   const filters=[$('filter-use'),$('filter-split')],query=new URLSearchParams({use_yn:filters[0].value,split:filters[1].value});
   filters.forEach(filter=>filter.disabled=true);
-  try{const result=await api('/api/data?'+query);rows=result.rows;table('data-table',rows,fields.map((key,i)=>[key,labels[i]]),{database:true,columnRoles:learningColumnRoles()});text('row-count',number(rows.length)+'행');}
+  try{const result=await api('/api/data?'+query);if(request!==rowsRequest)return;rows=result.rows;table('data-table',rows,fields.map((key,i)=>[key,labels[i]]),{database:true,columnRoles:learningColumnRoles()});text('row-count',number(rows.length)+'행');}
   finally{filters.forEach(filter=>filter.disabled=false);}
 }
 function upload(file){if(!file)throw new Error('CSV 파일을 먼저 선택하세요.');const data=new FormData();data.append('file',file);return data;}
-async function preview(){const result=await api('/api/data/preview',upload($('data-file').files[0]||selectedFile));const q=result.summary;$('preview-box').hidden=false;text('quality-summary',`${q.rows}행 · 사용 ${q.used}행 / 미사용 ${q.disabled}행 · 결측값 ${q.missing}개 · 유효하지 않은 값 ${q.invalid}개 · 이상치 ${q.outliers}개 · 라벨 제외 ${q.invalid_target}행`);table('preview-table',result.rows,fields.map((key,i)=>[key,labels[i]]),{database:true,columnRoles:learningColumnRoles()});}
+async function preview(){
+  const file=$('data-file').files[0]||selectedFile;
+  const result=await api('/api/data/preview',upload(file));
+  if(file!==($('data-file').files[0]||selectedFile))return;
+  const q=result.summary;$('preview-box').hidden=false;text('quality-summary',`${q.rows}행 · 사용 ${q.used}행 / 미사용 ${q.disabled}행 · 결측값 ${q.missing}개 · 유효하지 않은 값 ${q.invalid}개 · 이상치 ${q.outliers}개 · 라벨 제외 ${q.invalid_target}행`);table('preview-table',result.rows,fields.map((key,i)=>[key,labels[i]]),{database:true,columnRoles:learningColumnRoles()});
+}
 function renderPredictionStorage(){
   if(page!=='predictions')return;
   renderPredictionModel();
@@ -649,6 +666,7 @@ function resetPredictionResults(){
 async function previewPrediction(){
   const file=$('prediction-file').files[0]||selectedPrediction;
   const result=await api('/api/predictions/preview',upload(file)),q=result.summary;
+  if(file!==($('prediction-file').files[0]||selectedPrediction))return;
   $('prediction-preview-box').hidden=false;
   text('prediction-quality',`${number(q.rows)}행 · 결측값 ${q.missing}개 · 유효하지 않은 값 ${q.invalid}개 · 이상치 ${q.outliers}개 · 비교용 라벨 ${q.labeled}행 · 최대 100행 표시`);
   table('prediction-preview',result.rows,predictionColumns,{database:true});
@@ -699,7 +717,7 @@ function renderModels(){
     const m=models.find(item=>item.variant===v),s=scores[v];
     text('accuracy-'+v,percent(s.accuracy));text('correct-'+v,s.total?`${number(s.correct)} / ${number(s.total)}행`:'—');
     text('errors-'+v,s.total?number(s.errors)+'행':'—');text('precision-'+v,percent(s.precision));text('recall-'+v,percent(s.recall));
-    const status=m?.is_confirmed===1?'기본 예측 모델':m?.is_current===1?'생성 완료':m?.exists===1?'전체 재학습 필요':'미생성';
+    const status=statusPhase!=='ready'?'확인 필요':m?.is_confirmed===1?'기본 예측 모델':m?.is_current===1?'생성 완료':m?.exists===1?'전체 재학습 필요':'미생성';
     text('state-'+v,status);$('state-'+v).className='pill'+(m?.is_confirmed===1?' good':'');$('card-'+v).classList.toggle('selected',m?.is_confirmed===1);
     const confirmButton=document.querySelector(`[data-confirm="${v}"]`);
     confirmButton.disabled=modelBusy||refreshing||m?.is_current!==1||m?.is_confirmed===1;
@@ -711,7 +729,7 @@ function renderModels(){
     const delta=clean.accuracy-raw.accuracy;
     text('comparison-summary',`정제 적용 정확도 ${Math.abs(delta).toFixed(1)}%p ${delta>0?'높음':delta<0?'낮음':'차이 없음'} · 오분류 ${raw.errors} → ${clean.errors}행`);
     if(delta!==0)$('accuracy-'+(delta>0?'CLEAN':'RAW')).classList.add('better');
-  }else text('comparison-summary',!state.test_rows?'평가할 TEST 행이 없습니다. 학습데이터의 USE_YN·SPLIT·라벨을 확인하세요.':'두 모델을 현재 데이터로 학습한 뒤 같은 TEST로 비교합니다.');
+  }else text('comparison-summary',statusPhase!=='ready'?'DB 상태를 확인한 뒤 평가할 수 있습니다.':!state.test_rows?'평가할 TEST 행이 없습니다. 학습데이터의 USE_YN·SPLIT·라벨을 확인하세요.':models.some(model=>model.is_current)?'정확도·오분류를 보려면 TEST 평가·새로고침을 누르세요.':'두 모델을 현재 데이터로 학습한 뒤 같은 TEST로 비교합니다.');
   text('constant-baseline',raw.total||clean.total?`같은 TEST에서 항상 BUY로 분류: ${percent((raw.total?raw:clean).alwaysBuy)} · 항상 SELL로 분류: ${percent((raw.total?raw:clean).alwaysSell)}. 모델이 이 단순 기준보다 나은지도 비교하세요.`:'모델 생성 후 같은 TEST의 항상 BUY·항상 SELL 기준 정확도를 표시합니다.');
   const pairs=[['SELL','SELL'],['SELL','BUY'],['BUY','SELL'],['BUY','BUY']];
   for(const item of modelResults.metrics||[])if(!pairs.some(([a,p])=>a===item.actual&&p===item.predicted))pairs.push([item.actual,item.predicted]);
@@ -737,11 +755,21 @@ function renderModels(){
     comparisonTable(id,names.map(name=>[name,...['RAW','CLEAN'].map(v=>items(v).find(item=>item.name===name)?.value??(section==='ATTRIBUTE'?'등록 없음':null))]));
   }
 }
-on('query-models','click',event=>task(event.currentTarget,loadModels,{mutation:false}));
+on('query-models','click',event=>task(event.currentTarget,()=>loadModels(true),{mutation:true}));
 on('query-prediction-data','click',event=>task(event.currentTarget,loadPredictionRows,{mutation:false}));
 on('query-prediction-columns','click',event=>task(event.currentTarget,loadColumns,{mutation:false}));
-async function loadModels(){modelResults=await api('/api/models');models=modelResults.models;renderModels();
+async function loadModels(evaluate=false){
+  const generation=sessionGeneration;
+  const result=await api(evaluate?'/api/models':'/api/models?evaluate=0');
+  if(!evaluate){
+    const current=result.models.filter(model=>model.is_current&&modelResults.models?.some(previous=>
+      previous.variant===model.variant&&previous.trained_at===model.trained_at&&previous.trained_rev===model.trained_rev));
+    result.metrics=modelResults.metrics.filter(metric=>current.some(model=>model.variant===metric.variant));
+  }
+  modelResults=result;models=result.models;renderModels();
+  if(!evaluate)return;
   if(typeof syncPracticeEvidence==='function')await syncPracticeEvidence();
+  requireCurrentSession(generation);
   for(const model of models.filter(m=>m.is_current===1)){const score=modelScore(model.variant),key=JSON.stringify([model.model_name,model.trained_at,model.trained_rev,modelResults.metrics]);if(!score.total||labSeen.has(key))continue;labSeen.add(key);labHistory.unshift({time:date(new Date()),model:model.model_name,trained:date(model.trained_at),revision:model.trained_rev,accuracy:percent(score.accuracy),correct:`${score.correct} / ${score.total}`});}
   labHistory=labHistory.slice(0,20);table('model-lab-history',labHistory,[['time','평가 시각'],['model','모델'],['trained','모델 생성 시각'],['revision','학습 버전'],['accuracy','TEST 정확도'],['correct','정답 / TEST']]);
 }
@@ -749,6 +777,7 @@ async function loadColumns(){const data=await api('/api/predictions/columns?expe
 async function refresh(){
   if(mainWorkspace){if(typeof loadMainConnection==='function')await loadMainConnection();return;}
   if(basicWorkspace&&basicMutationBusy()){presentMessage('DB 변경 작업이 진행 중입니다. 완료 후 상태를 새로고침하세요.','info');return;}
+  if($('assignment-import')&&(assignmentBusy||missionSelectionSaving)){notice('DB 작업이 진행 중입니다. 완료 후 상태를 새로고침하세요.');return;}
   if(refreshing)return;refreshing=true;
   if($('assignment-import')){try{if(typeof loadAssignmentReadiness==='function')await loadAssignmentReadiness();}finally{refreshing=false;}return;}
   try{await loadStatus();if(!initialized){if(page==='models')renderModels();return;}if(page==='data'){await loadRows();await loadPreparedRows();}if(page==='models')await loadModels();if(page==='predictions'){await loadPredictionRows();await loadColumns();}}
@@ -771,12 +800,12 @@ async function applyBasicLifecycle(button){
   if(!person||generation!==sessionGeneration||basicMutationBusy()||refreshing)return;
   await task(button,async()=>{
     try{const result=await api('/api/basic/lifecycle',{action,variant});notice(result.message);}
-    finally{
+    finally{if(person&&generation===sessionGeneration){
       rows=[];table('data-table',[]);table('prepared-data',[]);resetPredictionResults();clearModelDictionary();
       modelResults={metrics:[],details:{}};labHistory=[];labSeen.clear();history=[];previousPrediction=null;table('history',[]);table('model-lab-history',[]);
       await loadStatus();
       if(initialized){if(page==='data'){await loadRows();await loadPreparedRows();}if(page==='predictions')await loadPredictionRows();if(page==='models')await loadModels();}
-    }
+    }}
   },{mutation:true});
 }
 document.querySelectorAll('[data-basic-lifecycle]').forEach(button=>on(button.id,'click',()=>applyBasicLifecycle(button)));
@@ -802,7 +831,7 @@ on('test-connection','click',async()=>{
   accountBusy(true);button.setAttribute('aria-busy','true');$('identity-error').hidden=true;++lookupVersion;
   renderConnectionCheck({title:'Oracle DB에 연결하고 있습니다.',message:'네트워크와 DB 응답을 기다리고 있습니다.'});
   try{const session=await api('/api/session');csrf=session.csrf;const result=await api('/api/identity/test',loginPayload(id,name,password));$('login-db-user').value=result.db_user;renderConnectionCheck(result);}
-  catch(error){if(error.diagnostic)renderConnectionCheck(error.diagnostic);else renderConnectionCheck({success:false,title:error.message,steps:[],message:'학번·이름과 DB 연결 설정을 확인한 뒤 다시 테스트하세요.'});}
+  catch(error){if(error.name==='AbortError')return;if(error.diagnostic)renderConnectionCheck(error.diagnostic);else renderConnectionCheck({success:false,title:error.message,steps:[],message:'학번·이름과 DB 연결 설정을 확인한 뒤 다시 테스트하세요.'});}
   finally{accountBusy(false);button.removeAttribute('aria-busy');}
 });
 on('remember-identity','change',()=>{if(!$('remember-identity').checked){try{localStorage.removeItem(rememberedKey);}catch{}}});
@@ -810,7 +839,7 @@ on('identity-form','submit',async event=>{
   event.preventDefault();const button=event.submitter,id=$('login-id').value,name=$('login-name').value,password=$('login-password').value,remember=$('remember-identity').checked;
   accountBusy(true);button.setAttribute('aria-busy','true');$('identity-error').hidden=true;$('connection-check').hidden=true;++lookupVersion;
   try{const result=await confirmIdentity(id,name,password);person=result.identity;sessionEnding=false;loginView=false;window.history.replaceState(null,'','/');$('login-db-user').value=person.db_user;saveRememberedIdentity(id,name,password,remember);$('login-password').value='';if(typeof resetMainConnection==='function')resetMainConnection();renderPerson();await refresh();window.scrollTo(0,0);}
-  catch(error){if(error.diagnostic)renderConnectionCheck(error.diagnostic);else{text('identity-error',error.message);$('identity-error').hidden=false;}}
+  catch(error){if(error.name==='AbortError')return;if(error.diagnostic)renderConnectionCheck(error.diagnostic);else{text('identity-error',error.message);$('identity-error').hidden=false;}}
   finally{accountBusy(false);button.removeAttribute('aria-busy');}
 });
 async function logout(button){
@@ -829,15 +858,31 @@ async function logout(button){
   finally{signingOut=false;button.disabled=false;button.removeAttribute('aria-busy');}
 }
 on('logout','click',event=>logout(event.currentTarget));on('refresh','click',event=>person?task(event.currentTarget,refresh,{feedback:false}):openIdentity());
-on('choose-sample','click',event=>task(event.currentTarget,async()=>{const response=await fetch('/download/sample.csv');selectedFile=new File([await response.blob()],'classification.csv',{type:'text/csv'});$('data-file').value='';text('selected-filename',selectedFile.name);await preview();}));
+async function downloadSample(path,name){
+  const generation=sessionGeneration,response=await fetch(path);
+  if(!response.ok)throw new Error('예제 CSV를 내려받지 못했습니다.');
+  const blob=await response.blob();requireCurrentSession(generation);
+  return new File([blob],name,{type:'text/csv'});
+}
+on('choose-sample','click',event=>task(event.currentTarget,async()=>{
+  const previous=$('data-file').files[0]||selectedFile,file=await downloadSample('/download/sample.csv','classification.csv');
+  if(previous!==($('data-file').files[0]||selectedFile))return;
+  selectedFile=file;$('data-file').value='';text('selected-filename',file.name);await preview();
+}));
 on('data-file','change',()=>{selectedFile=null;$('preview-box').hidden=true;text('selected-filename',$('data-file').files[0]?.name||'선택한 CSV가 없습니다.');});on('preview','click',event=>task(event.currentTarget,preview));
 on('import-form','submit',event=>{event.preventDefault();importTraining(event.submitter?.id==='replace-training'?'replace':'initial',event.submitter);});
 on('recreate-training','click',event=>importTraining('recreate',event.currentTarget));
 for(const id of ['filter-use','filter-split'])on(id,'change',()=>task(null,loadRows));
 async function modelAction(button,action){
-  if(modelBusy)return;modelBusy=true;renderModels();
+  if(!person||modelBusy||refreshing)return;modelBusy=true;renderModels();
   if($('results'))resetPredictionResults();
-  try{await task(button,async()=>{try{await action();}finally{await loadStatus();await loadModels();}});}
+  try{await task(button,async()=>{
+    try{await action();}catch(error){
+      if(error.name!=='AbortError'&&error.status!==409){try{await loadStatus();}catch{}}
+      throw error;
+    }
+    await loadStatus();await loadModels(true);
+  });}
   finally{modelBusy=false;renderModels();}
 }
 function renderModelLifecycle(){
@@ -854,6 +899,7 @@ function renderModelLifecycle(){
   text('model-lifecycle-state',reason||(m?.exists===1?(m.is_current===1?'현재 데이터로 학습됨':'모델 있음 · 재학습 필요'):'모델 미생성 · '+(training?'전처리·학습 제공 행 확인 필요':'최초 생성 가능')));
   if(modelBusy||!person||(dictionaryStamp&&dictionaryStamp!==modelDictionaryStamp()))clearModelDictionary();
   $('query-model-dictionary').disabled=busy||dictionaryBusy;
+  controlState('query-models',reason,'현재 모델로 TEST를 평가합니다.');
   controlState('unconfirm-model',reason||(!models.some(m=>m.is_confirmed)?'확정된 모델이 없습니다.':''),'모델 선택 해제');
   controlState('model-initial',reason||(m?.exists===1?'이미 생성됨 · 다시 학습을 이용하세요.':training),'최초 생성 가능');
   controlState('model-retrain',reason||(m?.exists!==1?'모델 없음 · 최초 생성이 먼저입니다.':training),'저장된 TRAIN 전체로 모델을 다시 만듭니다.');
@@ -902,7 +948,7 @@ async function loadModelDictionary(){
         }
       }
     }
-  }catch(error){clearModelDictionary();throw error;}
+  }catch(error){if(ticket===dictionaryRequest)clearModelDictionary();throw error;}
   finally{dictionaryBusy=false;renderModelLifecycle();}
 }
 on('query-model-dictionary','click',event=>task(event.currentTarget,loadModelDictionary));
@@ -913,7 +959,9 @@ on('model-delete','click',async event=>{const button=event.currentTarget,variant
 document.querySelectorAll('[data-confirm]').forEach(button=>button.addEventListener('click',async()=>{const variant=button.dataset.confirm;if(!await askConfirmation(`${variant} 모델을 기본 예측 모델로 저장할까요? 4단계에서 다른 모델도 바로 선택할 수 있습니다.`,{title:'사용 모델 확정',accept:'확정 저장',opener:button}))return;modelAction(button,async()=>{await api('/api/models/confirm',{variant});predictionChoice=variant;notice('기본 예측 모델을 저장했습니다.');});}));
 on('prediction-model-select','change',()=>{predictionChoice=selectedMode('prediction-model-select');resetPredictionResults();renderPredictionStorage();});
 on('choose-prediction','click',event=>task(event.currentTarget,async()=>{
-  const response=await fetch('/download/prediction.csv');selectedPrediction=new File([await response.blob()],'prediction.csv',{type:'text/csv'});
+  const previous=$('prediction-file').files[0]||selectedPrediction,file=await downloadSample('/download/prediction.csv','prediction.csv');
+  if(previous!==($('prediction-file').files[0]||selectedPrediction))return;
+  selectedPrediction=file;
   const transfer=new DataTransfer();transfer.items.add(selectedPrediction);$('prediction-file').files=transfer.files;
   text('prediction-filename','기본 데이터 · '+selectedPrediction.name);await previewPrediction();
 }));
@@ -940,7 +988,7 @@ on('run','click',async event=>{
     entry={...entry,model:data.model_name,status:'완료',rows:data.rows.length,comparison:!previousPrediction?'첫 예측':!same?'입력이 달라 직접 비교하지 않음':`같은 입력 · 이전 대비 분류 ${changed}행 / 확률 ${probabilityChanged}행 변경`};
     if(data.verified){state.confirmed_variant=variant;state.confirmed_current=1;models.forEach(m=>m.is_confirmed=Number(m.variant===variant));}
     previousPrediction={input:data.input_fingerprint,rows:data.rows};text('result-state','완료');text('result-caption',data.model_name+' · '+data.rows.length+'행 · '+entry.comparison);$('prediction-proof-return').hidden=!data.verified;if(data.verified)notice('예측 실행 성공 · 단계별 작업 상태와 최종 현황을 확인하세요.');else text('result-state','결과 확인 필요');
-  }catch(error){executionError=error;entry={...entry,status:'오류',rows:'—',comparison:error.message};text('prediction-error',error.message);table('results',[]);text('result-state','실행 오류');}
+  }catch(error){if(error.name==='AbortError')throw error;executionError=error;entry={...entry,status:'오류',rows:'—',comparison:error.message};text('prediction-error',error.message);table('results',[]);text('result-state','실행 오류');}
   history.unshift(entry);history=history.slice(0,20);table('history',history,[['time','시각'],['model','실행 모델'],['status','상태'],['rows','결과 행'],['comparison','이전 성공 실행과 비교']]);
   if(typeof syncPracticeEvidence==='function')await syncPracticeEvidence();
   if(executionError)throw executionError;
@@ -964,6 +1012,7 @@ async function start(){
     if(!person){if(session.session?.expired)endSession(true);return;}
     await refresh();
   }catch(error){
+    if(error.name==='AbortError')return;
     if(authenticationPending){
       text('auth-check-message','로그인 상태를 확인하지 못했습니다. 연결을 확인한 뒤 다시 시도하세요.');
       if(track)track.hidden=true;
