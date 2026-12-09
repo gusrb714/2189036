@@ -13,6 +13,10 @@ function practiceProgress(step){
  return {completed,total,remaining:total-completed,label:'성공 '+completed+'개 · 대기 '+(total-completed)+'개'};
 }
 function practiceStageBadge(step){return (step.success?'✓ ':'○ ')+(step.success?(practiceSuccessBadges[step.id]||step.badge):practiceProgress(step).label);}
+function practiceTestCompleted(mode){
+ return Boolean(practiceEvidenceResult?.steps.find(step=>step.id==='models')?.checks?.some(
+  check=>check.label===mode+' TEST 평가 성공'&&check.success));
+}
 function practicePanel(id){return $(basicWorkspace?'basic-'+id:'assignment-panel-'+id);}
 function initializePracticeWork(){
  if(practiceWorkInitialized)return;practiceWorkInitialized=true;
@@ -31,7 +35,7 @@ function practiceDependency(stage,destination,label){
  const panel=practicePanel(stage);let link=panel?.querySelector('[data-practice-dependency="'+destination+'"]');
  if(!panel)return null;if(link)return link;
  link=proofNode('a','button secondary practice-dependency',label+' →');link.dataset.practiceDependency=destination;
- link.href=basicWorkspace?'/basic#'+destination:'#';link.dataset[basicWorkspace?'basicTab':'assignmentTab']=destination;
+ link.href=(basicWorkspace?'/basic':'')+'#'+destination;link.dataset[basicWorkspace?'basicTab':'assignmentTab']=destination;
  const heading=panel.querySelector('.section-heading');heading?.after(link);return link;
 }
 function practiceTaskTarget(step,check){
@@ -86,6 +90,7 @@ function renderModeProgress(result){
 }
 function renderPracticeWork(result=null){
  initializePracticeWork();
+ if(typeof renderMissionContinuation==='function')renderMissionContinuation(result);
  if(typeof hideHelpTooltip==='function')hideHelpTooltip();renderModeProgress(result);
  document.querySelectorAll('.practice-task-markers').forEach(host=>{host.replaceChildren();host.hidden=true;});
  for(const box of document.querySelectorAll('[data-practice-stage]')){
@@ -114,6 +119,7 @@ async function syncPracticeEvidence(){
   const result=await api('/api/practice/'+key+'/evidence');
   if(version!==practiceEvidenceVersion||generation!==sessionGeneration||!person)return;
   renderPracticeEvidence(result);
+  if(typeof renderAssignmentComparison==='function')renderAssignmentComparison(true);
  }catch(error){if(version===practiceEvidenceVersion&&generation===sessionGeneration)clearPracticeEvidence('실행 후 상태 확인 실패 · 최종 현황을 다시 확인하세요.');}
 }
 function renderPracticeSeal(result=null){
@@ -155,7 +161,7 @@ function renderPracticeEvidence(result){
  const rows=$('practice-proof-steps');rows.replaceChildren();
  for(const [index,step] of result.steps.entries()){
   const row=proofNode('tr'),heading=proofNode('th'),link=proofNode('a','',String(index+1).padStart(2,'0')+' '+step.label);
-  heading.scope='row';link.href=result.assignment==='basic'?'/basic#'+step.id:'#';link.dataset[result.assignment==='basic'?'basicTab':'assignmentTab']=step.id;
+  heading.scope='row';link.href=(result.assignment==='basic'?'/basic':'')+'#'+step.id;link.dataset[result.assignment==='basic'?'basicTab':'assignmentTab']=step.id;
   heading.append(link);const detail=proofNode('td','practice-proof-detail'),status=proofNode('td'),checks=step.checks||[],remaining=checks.filter(check=>!check.success);
   if(!step.success&&checks.length){
    detail.append(proofNode('strong','','남은 작업 '+remaining.length+'개'),proofNode('span','',remaining.slice(0,2).map(check=>check.label).join(' · ')+(remaining.length>2?' 외 '+(remaining.length-2)+'개':'')));
@@ -172,24 +178,14 @@ function renderPracticeEvidence(result){
 }
 async function verifyPracticeEvidence(){
  if(!person||practiceEvidenceBusy)return;
- if(basicWorkspace?basicMutationBusy()||refreshing:typeof assignmentBusy!=='undefined'&&(assignmentBusy||assignmentPhase==='loading'))return;
- if(!basicWorkspace&&assignmentKey==='mission'){
-  if(missionSelectionSaving)return;
-  practiceEvidenceBusy=true;
-  try{await task(null,loadAssignmentReadiness,{feedback:false});}
-  finally{practiceEvidenceBusy=false;$('practice-verify').disabled=!person;}
-  return;
+ if(refreshing||(basicWorkspace?basicMutationBusy()||statusPhase==='loading':assignmentBusy||missionSelectionSaving||assignmentPhase==='loading')){
+  notice('현재 DB 작업이 끝나면 최종 현황을 다시 확인할 수 있습니다.');return;
  }
- practiceEvidenceBusy=true;clearPracticeEvidence('현재 DB 상태와 성공 결과를 확인하고 있습니다.');
- const version=practiceEvidenceVersion,generation=sessionGeneration,key=basicWorkspace?'basic':document.querySelector('.assignment-workspace')?.dataset.assignment;
+ const button=$('practice-verify');
+ practiceEvidenceBusy=true;
  try{
-  const result=await api('/api/practice/'+key+'/evidence');
-  if(version!==practiceEvidenceVersion||generation!==sessionGeneration||!person)return;
-  renderPracticeEvidence(result);
- }catch(error){
-  if(version!==practiceEvidenceVersion||generation!==sessionGeneration)return;
-  clearPracticeEvidence('최종 확인 실패 · 다시 확인하세요.');operationNotice(error);
- }finally{practiceEvidenceBusy=false;if($('practice-verify'))$('practice-verify').disabled=!person;}
+  await task(button,()=>refresh({statusOnly:true}),{feedback:false});
+ }finally{practiceEvidenceBusy=false;button.disabled=!person;}
 }
 on('practice-verify','click',verifyPracticeEvidence);
 

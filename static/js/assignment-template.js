@@ -4,7 +4,7 @@ let assignmentSchemaRequest=0;
 let assignmentPhase='unchecked';
 const assignmentKey=document.querySelector('[data-assignment]')?.dataset.assignment;
 const missionDatasets=JSON.parse($('mission-dataset-catalog')?.textContent||'[]');
-let missionSelectionCurrent='',missionSelectionVersion=0,missionSelectionSaving=false;
+let missionSelectionCurrent='',missionSelectionVersion=0,missionSelectionSaving=false,missionModeOwner=null;
 let missionCsvKey='',missionCsvKind='training',missionCsvPage=1,missionCsvPages=1,missionCsvRequest=0;
 const assignmentActions=['assignment-import','assignment-data-refresh','assignment-prepare','assignment-prepared-data','assignment-train','assignment-evaluate','assignment-predict','assignment-initial','assignment-retrain','assignment-delete-model','assignment-prediction-import','assignment-prediction-data'];
 const assignmentResultDefaults={
@@ -25,7 +25,7 @@ function clearAssignmentResults(ids=Object.keys(assignmentResultDefaults)){
 function renderAssignmentControls(){
   const reason=assignmentUnavailable();
   for(const id of assignmentActions)controlState(id,reason,'실행 가능');
-  for(const id of ['assignment-check','assignment-model-link','assignment-prediction-link','assignment-save'])controlState(id,!person?'로그인이 필요합니다.':assignmentBusy||assignmentPhase==='loading'?'DB 작업 중입니다. 완료 후 다시 확인할 수 있습니다.':'','SQL Developer에서 실행·COMMIT → SQL 실행 결과 연계 → 현황 확인','assignment-readiness-summary');
+  for(const id of ['assignment-check','assignment-model-link','assignment-prediction-link','assignment-save'])controlState(id,!person?'로그인이 필요합니다.':assignmentBusy||assignmentPhase==='loading'?'DB 작업 중입니다. 완료 후 다시 확인할 수 있습니다.':!assignmentState?'최종 현황을 먼저 확인하세요.':'','SQL Developer에서 실행·COMMIT → SQL 실행 결과 연계 → 현황 확인','assignment-readiness-summary');
   $('assignment-connection')?.querySelectorAll('input').forEach(input=>input.disabled=assignmentBusy);
   for(const id of ['assignment-mode','assignment-predict-mode','assignment-preparation-mode','assignment-prepared-source-kind','mission-dataset'])if($(id))$(id).disabled=assignmentBusy;
   const selectionBusy=assignmentBusy||missionSelectionSaving||assignmentPhase==='loading';
@@ -35,14 +35,15 @@ function renderAssignmentControls(){
   const prepMode=selectedMode('assignment-preparation-mode'),prep=assignmentState?.preparation?.[prepMode];
   const prepCounts=prep?.rows?number(prep.rows)+'행 · 학습 제공 '+number(prep.fit_rows)+'행 · TEST '+number(prep.test_rows)+'행':'전처리 데이터 없음';
   text('assignment-prepared-status',reason||prepMode+' · '+prepCounts+(prep?.rows?(prep.ready?' · 웹 연계 확인 완료':' · DB 데이터 있음 · 웹 연계 확인 필요'):' · 직접 SQL로 전처리한 뒤 조회·연계하세요.')+(prep?.rows&&!prep.fit_rows?' · 학습 제공 행이 없습니다.':'')+(prep?.rows&&!prep.test_rows?' · TEST 평가 행이 없습니다.':''));
-  const unlinked=['RAW','CLEAN'].filter(mode=>assignmentState?.preparation?.[mode]?.rows&&!assignmentState.preparation[mode].ready);
-  const linked=['RAW','CLEAN'].filter(mode=>assignmentState?.preparation?.[mode]?.ready);
-  controlState('assignment-prepared-link',reason,'DB 결과를 검증하고 웹 연계 정보만 저장합니다.','assignment-prepared-link-status');
-  text('assignment-prepared-link-status',reason||(unlinked.length?unlinked.join(' · ')+' 데이터는 DB에 있습니다. 직접 SQL 실행을 마쳤으면 SQL 실행 결과 연계를 누르세요.':linked.length===2?'RAW · CLEAN 웹 연계 완료. 현재 원본·프로시저 기준으로 확인했습니다.':'직접 SQL로 전처리한 뒤 DB 결과를 웹에 연계하세요.'));
+  const prepLinks=['RAW','CLEAN'].map(mode=>{
+    const stored=assignmentState?.preparation?.[mode];
+    return mode+(stored?.ready?' 웹 연계 완료':stored?.rows?' DB 데이터 있음 · 웹 연계 필요':' 전처리 대기');
+  });
+  controlState('assignment-prepared-link',reason,prepLinks.join(' / '),'assignment-prepared-link-status');
   for(const id of ['assignment-prepare','assignment-prepared-data'])controlState(id,reason,'실행 가능','assignment-prepared-status');
   const trainingReason=assignmentTableUnavailable(false),predictionTableReason=assignmentTableUnavailable(true);
-  text('assignment-data-status',trainingReason||'CSV 적재 가능 · 파일 선택 → 교체 적재 → 전처리·학습은 직접 SQL로 실행하세요.');
-  text('assignment-prediction-input-status',predictionTableReason||'예측 CSV 적재 가능 · 입력을 적재한 뒤 준비된 모델로 예측하세요.');
+  text('assignment-data-status',trainingReason||'현재 DATA 원본 '+number(assignmentState?.state?.total_rows)+'행 · CSV 파일을 선택하면 교체 적재할 수 있습니다.');
+  text('assignment-prediction-input-status',predictionTableReason||'현재 PREDICT 입력 '+number(assignmentState?.prediction_storage?.rows)+'행 · CSV 파일을 선택하면 교체 적재할 수 있습니다.');
   controlState('assignment-data-refresh',trainingReason,'원본 데이터 조회 가능','assignment-data-status');
   controlState('assignment-prediction-data',predictionTableReason,'예측 입력 조회 가능','assignment-prediction-input-status');
   renderAssignmentModel();
@@ -78,13 +79,15 @@ function renderMissionBinding(){
   if(assignmentKey!=='mission')return;
   const binding=assignmentState?.mission,panel=$('mission-binding-status');panel.hidden=!person||!binding||missionObjectsEmpty();
   if(!binding)return;
-  panel.dataset.state=binding.ready?'matched':binding.can_link?'unlinked':'mismatch';
-  text('mission-binding-summary','선택: '+binding.selected_title+' / DB 규약 확인: '+binding.detected_title+' / 마지막 전처리·모델 연계: '+binding.applied_title);
-  text('mission-binding-next',binding.ready?'선택 미션과 DB 객체가 일치합니다. 객체 준비는 조회로 자동 확인하며 별도 연계가 필요 없습니다. 전처리·모델 결과 연계는 각 단계에서 진행하세요.':binding.reason+' 기존 DB 미션으로 돌아가거나 선택 미션의 세 테이블·RUN을 직접 적용한 뒤 웹을 새로고침하세요.'+(binding.problems?.length?' '+binding.problems.join(' · '):''));
+  panel.dataset.state=binding.ready?'matched':binding.partial?'partial':binding.can_link?'unlinked':'mismatch';
+  text('mission-binding-summary','선택: '+binding.selected_title+' / DB 규약 확인: '+(binding.partial?'현재 생성된 객체 일치':binding.detected_title)+' / 마지막 전처리·모델 연계: '+binding.applied_title);
+  const missing=(assignmentState.issues||[]).filter(issue=>issue.kind==='missing').map(issue=>issue.object_name);
+  if(binding.partial)text('mission-binding-next',binding.reason+(missing.length?' 남은 객체 · '+missing.join(', '):''));
+  else text('mission-binding-next',binding.ready?'선택 미션과 DB 객체가 일치합니다. 객체 준비는 조회로 자동 확인하며 별도 연계가 필요 없습니다. 전처리·모델 결과 연계는 각 단계에서 진행하세요.':binding.reason+' 기존 DB 미션으로 돌아가거나 선택 미션의 세 테이블·RUN을 직접 적용한 뒤 웹을 새로고침하세요.'+(binding.problems?.length?' '+binding.problems.join(' · '):''));
   $('mission-binding-return').hidden=!binding.detected||binding.detected===missionSelectionCurrent;
   $('mission-binding-return').disabled=assignmentBusy||missionSelectionSaving;
-  const reason=!person?'로그인하세요.':assignmentBusy||missionSelectionSaving||assignmentPhase==='loading'?'상태 확인 중입니다.':missionObjectsEmpty()?assignmentUnavailable():!binding.can_link?binding.reason:'';
-  for(const id of ['assignment-check','assignment-prepared-link','assignment-model-link','assignment-prediction-link'])controlState(id,reason,'선택 미션과 실제 DB를 검증한 뒤 연계합니다.');
+  const reason=missionSelectionSaving?'미션 선택 저장 중입니다.':assignmentUnavailable();
+  if(reason)for(const id of ['assignment-prepared-link','assignment-model-link','assignment-prediction-link'])controlState(id,reason);
 }
 function assignmentTableUnavailable(prediction=false){
   if(!person)return '로그인 후 실행하세요.';
@@ -139,8 +142,31 @@ function assignmentUnavailable(){
   return '';
 }
 function assignmentNext(title,description,tab,label){
+  if(assignmentKey==='mission')return;
   text('assignment-next-title',title);text('assignment-next-description',description);
   
+}
+function renderMissionContinuation(result){
+  const panel=$('mission-continuation');if(!panel)return;
+  const step=result?.steps.find(item=>!item.success);
+  panel.hidden=!step;
+  if(!step)return;
+  const unfinished=(step.checks||[]).filter(check=>!check.success);
+  const modeOf=label=>label?.match(/^(RAW|CLEAN) /)?.[1]||'';
+  const group={data:'assignment-preparation-mode',models:'assignment-mode'};
+  if(missionModeOwner!==missionSelectionCurrent){
+    for(const stage of result.steps){
+      const check=stage.checks?.find(item=>!item.success&&modeOf(item.label));
+      if(group[stage.id])setWorkMode(group[stage.id],modeOf(check?.label)||'RAW');
+    }
+    missionModeOwner=missionSelectionCurrent;
+  }
+  const next=unfinished[0],mode=modeOf(next?.label);
+  text('assignment-next-title',step.label+' 이어서 하기');
+  text('assignment-next-description',next?next.label+' · '+next.detail:step.detail);
+  const link=$('mission-continue');
+  link.href='#'+step.id;link.dataset.assignmentTab=step.id;link.dataset.mode=mode;link.dataset.modeGroup=group[step.id]||'';
+  link.textContent=(step.id==='home'?(missionSelectionCurrent?'선택 미션 스키마':'미션 선택'):[step.label,mode].filter(Boolean).join(' · '))+' →';
 }
 function setAssignmentBadge(label,state='pending'){
   text('assignment-ready-badge',label);if($('assignment-ready-badge'))$('assignment-ready-badge').dataset.state=state;
@@ -163,7 +189,7 @@ function resetAssignmentWorkspace(){
   setAssignmentBadge('확인 전');if($('assignment-diagnostic'))$('assignment-diagnostic').hidden=true;
   setAssignmentConnection('DB 연결 확인 필요');
   clearAssignmentFiles();
-  if(assignmentKey==='mission'){++missionSelectionVersion;missionSelectionSaving=false;selectMissionDataset('');++missionCsvRequest;if($('mission-csv-dialog').open)HelpWindow.close($('mission-csv-dialog'));$('mission-csv-rows').replaceChildren();}
+  if(assignmentKey==='mission'){++missionSelectionVersion;missionSelectionSaving=false;missionModeOwner=null;selectMissionDataset('');++missionCsvRequest;if($('mission-csv-dialog').open)HelpWindow.close($('mission-csv-dialog'));$('mission-csv-rows').replaceChildren();}
   assignmentNext('과제 준비 상태를 확인하세요','로그인 후 본인 계정의 테이블과 프로시저를 조회합니다.','home','테이블·프로시저 확인');
   renderAssignmentControls();
 }
@@ -172,7 +198,8 @@ function renderAssignmentReadiness(result){
   const records=roles.map(([field,role,kind])=>{
     const name=result.config[field],object=result.objects.find(row=>row.object_name===name&&row.object_type===kind);
     let status=!object?'미생성':object.status==='VALID'?'확인 완료':'컴파일 오류';
-    if(field==='procedure_name'&&object&&result.missing.some(value=>value.includes('인자 불일치')))status='인자 규약 불일치';
+    const runIssue=field==='procedure_name'&&(result.issues||[]).find(issue=>issue.object_name===name&&['arguments','run_contract'].includes(issue.kind));
+    if(object&&runIssue)status=runIssue.message;
     if(field==='prepared_table'&&object&&result.missing.some(value=>value.startsWith(name)&&value.includes('컬럼 누락')))status='운영 컬럼 누락';
     return {role,object_name:objectDisplay(name),status,object_id:object?.object_id??'—',next_step:!object?(kind==='TABLE'?'01_tables.sql 작성·F5 실행':'02_procedure.sql 작성·F5 실행'):status==='확인 완료'?'연결됨':kind==='TABLE'?'01_tables.sql 확인·기존 테이블 ALTER':'02_procedure.sql 수정·F5 재실행'};
   });
@@ -180,11 +207,24 @@ function renderAssignmentReadiness(result){
   for(const [field,id] of [['training_table','assignment-training-target'],['prepared_table','assignment-prepared-target'],['prediction_table','assignment-prediction-target']])text(id,result.config[field]);
   const absent=(result.issues||[]).filter(item=>item.kind==='missing');
   setAssignmentBadge(result.ready?'사용 가능':absent.length?'객체 생성 필요':'객체 수정 필요',result.ready?'ready':'pending');
-  text('assignment-readiness-summary',result.ready?'DB 접속 완료 · 테이블 3개와 프로시저 확인 완료. 학습데이터 단계로 이동하세요.':absent.length?`DB 접속 완료 · 아래 미생성 객체 ${absent.length}개를 표시된 이름으로 생성하세요.`:'DB 접속 완료 · 아래 객체의 수정할 내용을 확인하세요.');
+  text('assignment-readiness-summary',result.ready?'DB 접속 완료 · 테이블 3개와 프로시저 확인 완료.':absent.length?`DB 접속 완료 · 아래 미생성 객체 ${absent.length}개를 표시된 이름으로 생성하세요.`:'DB 접속 완료 · 아래 객체의 수정할 내용을 확인하세요.');
   if($('assignment-diagnostic'))$('assignment-diagnostic').hidden=result.ready||!result.diagnostic;
   text('assignment-diagnostic','연결 상태·오류 상세');
   const prepared=result.ready&&['RAW','CLEAN'].some(mode=>result.preparation?.[mode]?.ready);
   assignmentNext(!result.ready?'객체를 준비하면 연결됩니다':prepared?'모델 최신 상태와 TEST 결과를 확인하세요':'전처리값을 준비하세요',!result.ready?'생성 SQL을 본인 데이터에 맞게 수정 → 같은 계정에서 F5 실행 → 위의 테이블·프로시저 확인':prepared?'SQL Developer에서 FIT_YN=Y TRAIN으로 모델을 생성·재학습한 뒤 현황에서 연계 확인하고 같은 TEST로 평가합니다.':'SQL Developer에서 RAW 또는 CLEAN 전처리·학습을 실행하고 FIT_YN을 확인한 뒤 현황에서 연계 확인을 누르세요.',!result.ready?'home':prepared?'models':'data',!result.ready?('연결 상태·오류 상세'):prepared?'모델 생성·비교로 이동':'학습데이터로 이동');
+}
+function applyAssignmentReadiness(result){
+  if(assignmentKey==='mission')selectMissionDataset(result.mission.selected);
+  assignmentState=result;assignmentPhase='ready';
+  // 상태에는 검증된 합계만 있다. 다른 창에서 같은 방식으로 다시 실행한 상세 행은 이 응답으로 확인할 수 없다.
+  assignmentScores={};
+  clearAssignmentResults(['assignment-evaluation','assignment-predictions']);
+  if(result.practice&&typeof renderPracticeEvidence==='function')renderPracticeEvidence(result.practice);
+  assignmentReadinessDiagnostic=result.diagnostic;
+  setAssignmentConnection('DB 연결됨','good');
+  for(const field of ['training_table','prepared_table','prediction_table','procedure_name'])$('assignment-connection').elements[field].value=result.config[field];
+  renderAssignmentComparison(true);
+  renderAssignmentReadiness(result);
 }
 async function loadAssignmentReadiness(){
   if(!assignmentKey||!person||assignmentPhase==='loading')return;
@@ -199,16 +239,7 @@ async function loadAssignmentReadiness(){
   try{
     const result=await api(`/api/assignments/${assignmentKey}/status?include_evidence=1`);
     if(version!==assignmentReadinessVersion||generation!==sessionGeneration||!person)return;
-    if(assignmentKey==='mission')selectMissionDataset(result.mission.selected);
-    assignmentState=result;assignmentPhase='ready';
-    if(result.practice&&typeof renderPracticeEvidence==='function')renderPracticeEvidence(result.practice);
-    assignmentReadinessDiagnostic=result.diagnostic;
-    // DB 접속 성공과 학생이 작성할 객체의 준비 완료는 서로 다른 상태입니다.
-    setAssignmentConnection('DB 연결됨','good');
-    for(const field of ['training_table','prepared_table','prediction_table','procedure_name'])$('assignment-connection').elements[field].value=result.config[field];
-    for(const mode of ['RAW','CLEAN'])if(!result.models?.find(m=>m.variant===mode&&m.is_current))delete assignmentScores[mode];
-    renderAssignmentComparison();
-    renderAssignmentReadiness(result);
+    applyAssignmentReadiness(result);
   }catch(error){
     if(version!==assignmentReadinessVersion||generation!==sessionGeneration||!person)return;
     const disconnected=error.diagnostic?.category==='connection';
@@ -228,47 +259,68 @@ async function loadAssignmentReadiness(){
     throw error;
   }finally{renderAssignmentControls();}
 }
-async function assignmentTask(button,action,file,variant=selectedMode(action==='predict'?'assignment-predict-mode':['prepare','prepared-data'].includes(action)?'assignment-preparation-mode':'assignment-mode')){
+async function recoverAssignmentReadiness(generation,version){
+  if(!person||generation!==sessionGeneration||version!==assignmentReadinessVersion)return;
+  try{await loadAssignmentReadiness();}catch{/* 상태 조회 실패는 화면에 표시하고 원래 작업 오류를 전달한다. */}
+}
+async function assignmentTask(button,action){
   if(!person||assignmentBusy||missionSelectionSaving||(['data','prediction-data'].includes(action)?assignmentTableUnavailable(action==='prediction-data'):!assignmentState?.ready))return;
+  const variant=selectedMode(action==='predict'?'assignment-predict-mode':action==='prepared-data'?'assignment-preparation-mode':'assignment-mode');
   const version=assignmentReadinessVersion,generation=sessionGeneration,mission=missionSelectionCurrent;
   if(action==='predict'&&!await askConfirmation(`${variant} 모델과 적재된 예측 입력으로 예측을 실행할까요?`,{title:'예측 실행',accept:'실행',opener:button}))return;
   if(!person||generation!==sessionGeneration||version!==assignmentReadinessVersion||mission!==missionSelectionCurrent||assignmentBusy)return;
   if(action==='predict')$('assignment-proof-return').hidden=true;
   assignmentBusy=true;renderAssignmentControls();
-  const target={data:'assignment-data',prepare:'assignment-prepared-rows','prepared-data':'assignment-prepared-rows','prediction-data':'assignment-input-rows',evaluate:'assignment-evaluation',train:'assignment-evaluation','initial-train':'assignment-evaluation',retrain:'assignment-evaluation','delete-model':'assignment-evaluation',predict:'assignment-predictions'}[action];
-  // 새 요청의 실패 뒤 이전 결과가 현재 결과로 남지 않게 실행 전에 비웁니다.
-  if(action==='import'){assignmentScores={};clearAssignmentResults();renderAssignmentComparison();}
-  else if(target)assignmentEmpty(target,'요청한 작업을 처리하고 있습니다.','처리 중');
-  if(['prepare','train','initial-train','retrain','delete-model'].includes(action))clearAssignmentResults(['assignment-predictions']);
+  const target={data:'assignment-data','prepared-data':'assignment-prepared-rows','prediction-data':'assignment-input-rows',evaluate:'assignment-evaluation',predict:'assignment-predictions'}[action];
+  const execution=action==='evaluate'||action==='predict';
+  assignmentEmpty(target,'요청한 작업을 처리하고 있습니다.','처리 중');
   try{await task(button,async()=>{
-    let body={variant,...(assignmentKey==='mission'?{mission}:{})},url=`/api/assignments/${assignmentKey}/${action}`;
-    const sourceKind=$('assignment-prepared-source-kind')?.value||'TRAIN';if(action==='prepared-data')body.source_kind=sourceKind;
-    if(file){body=upload(file);body.append('variant',variant);url+='/csv';}
-    try{
-      let result=await api(url,body);if(!person||version!==assignmentReadinessVersion)return;
-      if(action==='evaluate'){assignmentScores[variant]=result.rows||[];renderAssignmentComparison();recordAssignmentLab(action,variant,result.rows||[],result.input_fingerprint);}
-      if(action==='predict'){recordAssignmentLab(action,variant,result.rows||[],result.input_fingerprint);$('assignment-proof-return').hidden=!result.verified;}
-      if(['import','prepare','train','initial-train','retrain','delete-model'].includes(action)){delete assignmentScores[variant];await loadAssignmentReadiness();renderAssignmentComparison();}
-      if(action==='prepare'){const stored=await api(`/api/assignments/${assignmentKey}/prepared-data`,{variant,source_kind:sourceKind});result={...result,rows:stored.rows};}
-      const learningData=['assignment-data','assignment-prepared-rows'].includes(target),layout=missionDatasets.find(item=>item.key===missionSelectionCurrent)?.layout||[];
-      if(target){table(target,result.rows||[],learningData?preparedColumns(result.rows||[],layout):null,{database:true,columnRoles:learningData?learningColumnRoles(layout):null});text(target+'-count',action==='data'?`이번 조회 ${number(result.rows?.length||0)}행 · 최대 5,000행`:`${variant} · ${number(result.rows?.length||0)}개 결과`);}
-      if(action==='import')assignmentNext('전처리값을 저장하세요','RAW 또는 CLEAN을 선택하고 전처리 실행·저장 → FIT_YN과 실제 저장값을 확인합니다.','data','전처리 저장·확인');
-      if(action==='prepare')assignmentNext('모델 최신 상태를 확인하세요',`${variant} 전처리 저장 완료 · FIT_YN=Y TRAIN으로 학습하며, 저장값이 달라졌으면 다시 학습합니다.`,'models','모델 생성·비교로 이동');
-      if(action==='train')assignmentNext('같은 TEST로 평가하세요',`${variant} 모델 생성 결과를 확인하고 TEST 평가를 실행합니다.`,'models','모델 생성·비교로 이동');
-      if(action==='evaluate')assignmentNext('새 입력으로 예측하세요','평가 결과를 확인하고 본인 모델의 새 입력 예측을 실행합니다.','predictions','예측 실행으로 이동');
-      if(action==='predict')assignmentNext('현황에서 최종 성공 여부를 확인하세요','각 단계의 작업 상태와 최종 실습 현황에서 모든 성공 기준을 확인하세요.','home','최종 현황 확인');
-      if(result.message&&!['data','prepared-data','prediction-data'].includes(action))notice(result.message);
-    }catch(error){if(!person||version!==assignmentReadinessVersion)return;if(target)assignmentEmpty(target,'작업에 실패했습니다. 알림의 안내를 확인하세요.','실행 실패');throw error;}
-  },{mutation:!['data','prepared-data','prediction-data','evaluate'].includes(action),feedback:!['data','prepared-data','prediction-data'].includes(action)});}finally{if(generation===sessionGeneration&&['evaluate','predict'].includes(action)&&typeof syncPracticeEvidence==='function')await syncPracticeEvidence();assignmentBusy=false;renderAssignmentControls();}
+    const body={variant,...(assignmentKey==='mission'?{mission}:{})},url=`/api/assignments/${assignmentKey}/${action}`;
+    if(action==='prepared-data')body.source_kind=$('assignment-prepared-source-kind')?.value||'TRAIN';
+    let result;
+    try{result=await api(url,body);}catch(error){
+      if(!person||generation!==sessionGeneration||version!==assignmentReadinessVersion)return;
+      assignmentEmpty(target,'작업에 실패했습니다. 알림의 안내를 확인하세요.','실행 실패');
+      if(execution)await recoverAssignmentReadiness(generation,version);
+      throw error;
+    }
+    if(!person||generation!==sessionGeneration||version!==assignmentReadinessVersion)return;
+    if(execution){
+      const previousModel=assignmentState.models.find(model=>model.variant===variant);
+      await loadAssignmentReadiness();
+      if(!person||generation!==sessionGeneration||mission!==missionSelectionCurrent)return;
+      const current=assignmentState?.models.find(model=>model.variant===variant);
+      if(!current?.is_current||current.trained_at!==previousModel?.trained_at)return;
+    }
+    const rows=result.rows||[];
+    if(action==='evaluate'){assignmentScores[variant]=rows;$('assignment-evaluation').dataset.variant=variant;renderAssignmentComparison();}
+    if(action==='predict')$('assignment-proof-return').hidden=!result.verified;
+    if(execution)recordAssignmentLab(action,variant,rows,result.input_fingerprint);
+    const learningData=['assignment-data','assignment-prepared-rows'].includes(target),layout=missionDatasets.find(item=>item.key===missionSelectionCurrent)?.layout||[];
+    table(target,rows,learningData?preparedColumns(rows,layout):null,{database:true,columnRoles:learningData?learningColumnRoles(layout):null});
+    text(target+'-count',action==='data'?`이번 조회 ${number(rows.length)}행 · 최대 5,000행`:`${variant} · ${number(rows.length)}개 결과`);
+    if(action==='evaluate')assignmentNext('새 입력으로 예측하세요','평가 결과를 확인하고 본인 모델의 새 입력 예측을 실행합니다.','predictions','예측 실행으로 이동');
+    if(action==='predict')assignmentNext('현황에서 최종 성공 여부를 확인하세요','각 단계의 작업 상태와 최종 실습 현황에서 모든 성공 기준을 확인하세요.','home','최종 현황 확인');
+    if(result.message&&execution)notice(result.message);
+  },{mutation:action==='predict',feedback:execution});}finally{assignmentBusy=false;renderAssignmentControls();}
 }
 async function confirmAssignmentLink(button){
-  if(assignmentBusy||!person||assignmentPhase==='loading'||missionSelectionSaving)return;
+  if(assignmentBusy||!person||assignmentPhase!=='ready'||missionSelectionSaving)return;
   const mission=missionSelectionCurrent,generation=sessionGeneration,version=assignmentReadinessVersion;
   if(!await askConfirmation('DB에 저장된 테이블·전처리·모델 상태를 검증하여 웹 연계 정보를 저장할까요? RAW/CLEAN 전처리 데이터와 현재 원본·프로시저를 대조합니다. 데이터 적재·전처리·학습을 다시 실행하지 않습니다.',{title:'SQL 실행 결과 연계',accept:'확인·연계 저장',opener:button}))return;
   if(generation!==sessionGeneration||version!==assignmentReadinessVersion||mission!==missionSelectionCurrent||assignmentBusy)return;
   assignmentBusy=true;renderAssignmentControls();
   try{
-    await task(button,async()=>{await api('/api/assignments/'+assignmentKey+'/link',assignmentKey==='mission'?{mission}:{});await loadAssignmentReadiness();requireCurrentSession(generation);notice('SQL 실행 결과를 웹에 연계했습니다. 최종 현황도 갱신했습니다.');},{feedback:false});
+    await task(button,async()=>{
+      let result;
+      try{result=await api('/api/assignments/'+assignmentKey+'/link',assignmentKey==='mission'?{mission}:{});}
+      catch(error){await recoverAssignmentReadiness(generation,version);throw error;}
+      if(version!==assignmentReadinessVersion||generation!==sessionGeneration||mission!==missionSelectionCurrent)return;
+      if(result.practice)applyAssignmentReadiness(result);
+      else await loadAssignmentReadiness();
+      requireCurrentSession(generation);
+      notice(result.mission&&result.mission.selected!==mission?result.message:'SQL 실행 결과를 웹에 연계했습니다. 최종 현황도 갱신했습니다.');
+    },{feedback:false});
   }finally{assignmentBusy=false;renderAssignmentControls();}
 }
 on('assignment-check','click',event=>confirmAssignmentLink(event.currentTarget));
@@ -291,16 +343,60 @@ for(const [id,stateId] of [['assignment-file','assignment-file-state'],['assignm
 });
 on('assignment-mode','change',renderAssignmentControls);
 on('assignment-predict-mode','change',()=>{clearAssignmentResults(['assignment-predictions']);text('assignment-prediction-comparison','');renderAssignmentControls();});
+const assignmentPanels=[...document.querySelectorAll('[data-assignment-panel]')];
+const assignmentTabs=[...document.querySelectorAll('.assignment-tabs [data-assignment-tab]')];
+const assignmentTabKeys=new Set(assignmentPanels.map(panel=>panel.dataset.assignmentPanel));
+let activeAssignmentTab='home';
+function assignmentTabFromUrl(){
+  const tab=location.hash.slice(1);
+  return assignmentTabKeys.has(tab)?tab:'home';
+}
+function showAssignmentTab(tab,scroll=false){
+  if(!assignmentTabKeys.has(tab))return;
+  const changed=tab!==activeAssignmentTab;
+  activeAssignmentTab=tab;
+  for(const panel of assignmentPanels)panel.hidden=panel.dataset.assignmentPanel!==tab;
+  for(const button of assignmentTabs)button.setAttribute('aria-current',button.dataset.assignmentTab===tab?'step':'false');
+  revealCurrentStep(document.querySelector('.assignment-tabs'));
+  if(scroll&&changed)window.scrollTo({top:0,behavior:'instant'});
+}
 document.addEventListener('click',event=>{
   const button=event.target.closest('[data-assignment-tab],[data-step-next]');if(!button)return;
+  if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+  const tab=button.dataset.assignmentTab||button.dataset.stepNext;
+  if(!assignmentTabKeys.has(tab))return;
+  event.preventDefault();
   if(assignmentBusy||missionSelectionSaving){notice('DB 작업 완료 후 단계를 바꾸세요.');return;}
-  const tab=button.dataset.assignmentTab||button.dataset.stepNext,active=document.querySelector('.assignment-tabs [aria-current="step"]')?.dataset.assignmentTab;
-  document.querySelectorAll('[data-assignment-panel]').forEach(panel=>panel.hidden=panel.dataset.assignmentPanel!==tab);
-  document.querySelectorAll('.assignment-tabs [data-assignment-tab]').forEach(item=>item.setAttribute('aria-current',item.dataset.assignmentTab===tab?'step':'false'));
-  revealCurrentStep(document.querySelector('.assignment-tabs'));
-  if(active!==tab)window.scrollTo({top:0,behavior:'instant'});
+  if(button.id==='mission-continue'){
+    if(tab==='home'){
+      const schema=document.querySelector('[data-mission-schema="'+missionSelectionCurrent+'"]');
+      (schema||document.querySelector('[data-mission-choice]'))?.focus();return;
+    }
+    const {mode,modeGroup}=button.dataset;
+    if(mode&&modeGroup&&selectedMode(modeGroup)!==mode){
+      setWorkMode(modeGroup,mode);
+      if(tab==='data')clearAssignmentResults(['assignment-prepared-rows']);
+      renderAssignmentControls();
+    }
+  }
+  if(activeAssignmentTab!==tab)window.history.pushState(null,'','#'+tab);
+  showAssignmentTab(tab,true);
+  if(button.id==='mission-continue')assignmentTabs.find(item=>item.dataset.assignmentTab===tab)?.focus({preventScroll:true});
   if(tab==='home'&&person)task(null,loadAssignmentReadiness,{feedback:false});
 });
+if(assignmentKey){
+  showAssignmentTab(assignmentTabFromUrl());
+  window.addEventListener('popstate',()=>{
+    const tab=assignmentTabFromUrl();
+    if(tab===activeAssignmentTab)return;
+    if(assignmentBusy||missionSelectionSaving){
+      window.history.replaceState(null,'','#'+activeAssignmentTab);
+      notice('DB 작업 완료 후 단계를 바꾸세요.');return;
+    }
+    showAssignmentTab(tab,true);
+    if(tab==='home'&&person)task(null,loadAssignmentReadiness,{feedback:false});
+  });
+}
 function missionFieldRoles(item){
   const layout=item?.layout||[],describe=field=>field.name+' ('+field.korean_name+')';
   return {key:layout.filter(field=>field.name==='case_id').map(describe).join(', '),
@@ -310,7 +406,7 @@ function missionFieldRoles(item){
 function selectMissionDataset(key){
     const previous=missionSelectionCurrent,item=missionDatasets.find(entry=>entry.key===key);missionSelectionCurrent=item?.key||'';
     if(previous!==missionSelectionCurrent){
-      clearAssignmentFiles();assignmentScores={};assignmentPreviousPrediction=null;clearAssignmentResults();
+      clearAssignmentFiles();assignmentScores={};assignmentPreviousPrediction=null;assignmentHistory=[];table('assignment-lab-history',[]);clearAssignmentResults();
       if(typeof clearPracticeEvidence==='function')clearPracticeEvidence('선택 미션과 DB 적용 상태를 다시 확인하세요.');
     }
     if($('mission-dataset'))$('mission-dataset').value=item?.key||'';
@@ -372,18 +468,26 @@ function renderAssignmentModel(){
   controlState('assignment-evaluate',evaluation,'선택 모델 TEST 평가 가능','assignment-evaluate-status');
   text('assignment-evaluate-status',evaluation||`${mode} 최신 모델 · 같은 TEST 전체로 평가할 수 있습니다.`);
 }
-function renderAssignmentComparison(){
+function renderAssignmentComparison(verified=false){
   if(!$('assignment-comparison'))return;
+  const totals=practiceEvidenceResult?.evaluation_totals;
   for(const mode of ['RAW','CLEAN']){
     const model=assignmentState?.models?.find(item=>item.variant===mode);
-    const rows=model?.exists&&model.is_current?assignmentScores[mode]:null;
-    const total=rows?.reduce((sum,row)=>sum+Number(row.n),0)||0;
-    const correct=rows?.reduce((sum,row)=>sum+(row.actual===row.predicted?Number(row.n):0),0)||0;
+    const receipt=totals?.[mode];
+    if(verified&&!(totals?receipt:practiceTestCompleted(mode)))delete assignmentScores[mode];
+    const rows=!totals&&model?.exists&&model.is_current?assignmentScores[mode]:null;
+    const total=receipt?.total??(rows?.reduce((sum,row)=>sum+Number(row.n),0)||0);
+    const correct=receipt?.correct??(rows?.reduce((sum,row)=>sum+(row.actual===row.predicted?Number(row.n):0),0)||0);
     text('assignment-compare-name-'+mode,model?.model_name||'OML_'+assignmentKey.toUpperCase()+'_'+mode+'_MODEL');
     text('assignment-compare-state-'+mode,!assignmentState?'확인 전':!model?.exists?'미생성':model.is_current?'생성 완료':'연계·재학습 확인 필요');
-    text('assignment-compare-accuracy-'+mode,total?percent(100*correct/total):rows?'평가 행 없음':'평가 전');
+    text('assignment-compare-accuracy-'+mode,total?percent(100*correct/total):rows?'평가 행 없음':!totals&&practiceTestCompleted(mode)?'TEST 평가 완료 기록 있음':'평가 전');
     text('assignment-compare-correct-'+mode,total?number(correct)+' / '+number(total)+'행':'—');
     text('assignment-compare-errors-'+mode,total?number(total-correct)+'행':'—');
+  }
+  if(verified&&!assignmentScores[$('assignment-evaluation').dataset.variant]){
+    const entries=Object.entries(totals||{}),[prompt,count]=assignmentResultDefaults['assignment-evaluation'];
+    assignmentEmpty('assignment-evaluation',entries.length?'검증된 TEST 합계는 위 비교표에서 확인하세요. 정답별 예측 건수는 선택 모델을 평가하면 표시됩니다.':prompt,
+      entries.length?entries.map(([mode,r])=>mode+' TEST '+number(r.total)+'행 평가 완료').join(' / '):count);
   }
 }
 function recordAssignmentLab(action,mode,rows,input){

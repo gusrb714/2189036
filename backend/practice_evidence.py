@@ -27,11 +27,12 @@ def begin(conn, key, kind, mode=None):
         else: proof.pop('evaluate', None)
     else: proof.pop('predict', None)
     service.write_state(conn, saved)
+    return saved
 
 
-def record(conn, key, kind, mode, rows, *, inputs=None, mission_key=''):
+def record(conn, key, kind, mode, rows, *, inputs=None, mission_key='', snapshot=None):
     """결과 규약·건수·모델 버전이 유효할 때만 서버에서 성공을 기록합니다."""
-    saved = service.read_state(conn)
+    saved = service.read_state(conn) if snapshot is None else snapshot
     stamp = model_stamp(saved, key, mode)
     receipt = {'mode': mode, 'stamp': stamp, 'mission_key': mission_key, 'at': now()}
     valid = bool(stamp and rows and mode in MODES)
@@ -74,6 +75,9 @@ def summarize(key, state, saved, *, inputs=None, mission=None, mission_columns=T
     topic = (mission or {}).get('key', '')
     ready = bool(state.get('initialized') if key == 'basic' else state.get('ready'))
     ready = ready and (key != 'mission' or bool(topic and mission_columns))
+    binding=state.get('mission',{})
+    partial_mission=bool(key=='mission' and not ready and topic and binding.get('selected')==topic
+                         and mission_columns and binding.get('partial'))
 
     def matches(receipt, mode):
         return bool(receipt and models.get(mode, {}).get('is_current') and models.get(mode, {}).get('exists')
@@ -89,7 +93,7 @@ def summarize(key, state, saved, *, inputs=None, mission=None, mission_columns=T
     for mode in MODES:
         receipt = proof.get('evaluate', {}).get(mode)
         expected = preparations.get(mode, {}).get('test_rows', 0)
-        if matches(receipt, mode) and receipt.get('total', 0) == expected and expected > 0:
+        if ready and matches(receipt, mode) and receipt.get('total', 0) == expected and expected > 0:
             evaluations[mode] = receipt
     tests = [preparations.get(mode, {}).get('test_rows', 0) for mode in MODES]
     fixed_test = (mission or {}).get('baseline', {}).get('test_rows')
@@ -126,7 +130,8 @@ def summarize(key, state, saved, *, inputs=None, mission=None, mission_columns=T
     for field,label in (('training_table','원본 DATA 테이블'),('prepared_table','전처리 PREPARED 테이블'),('prediction_table','예측 PREDICT 테이블'),('procedure_name','실행 RUN 프로시저')):
         name=cfg[field];kind='PROCEDURE' if field=='procedure_name' else 'TABLE'
         found=next((obj for obj in metadata or [] if obj['object_name']==name and obj['object_type']==kind),None)
-        issues=[issue['message'] for issue in state.get('issues',[]) if issue.get('object_name')==name]
+        issues=[issue['message'] for issue in state.get('issues',[]) if issue.get('object_name')==name
+                and not (partial_mission and issue.get('kind')=='mission')]
         ok=(found is not None and found.get('status')=='VALID' and not issues) if metadata is not None else ready
         if field=='training_table' and key=='mission':
             ok=ok and bool(topic and mission_columns)
@@ -169,6 +174,9 @@ def summarize(key, state, saved, *, inputs=None, mission=None, mission_columns=T
         checks=groups[i]
         if key=='mission' and not ready:
             for c in checks:
+                if partial_mission and (i=='home' or (c is data_checks[0] and objects[0]['success'])
+                                        or (c is prediction_checks[1] and objects[2]['success'])):
+                    continue
                 c['success']=False
                 c['detail']+=' · 선택 미션·DB 적용·연계 확인 필요'
         completed=sum(c['success'] for c in checks);total=len(checks)
@@ -176,6 +184,7 @@ def summarize(key, state, saved, *, inputs=None, mission=None, mission_columns=T
                           detail=detail,checks=checks,completed=completed,total=total,remaining=total-completed))
     return {'assignment': key, 'checked_at': now(), 'complete': all(s['success'] for s in steps),
             'passed': sum(s['success'] for s in steps), 'steps': steps,
+            'evaluation_totals': {mode: {'correct': r['correct'], 'total': r['total']} for mode, r in evaluations.items()},
             'prediction_at': prediction.get('at') if prediction_ok else None}
 
 

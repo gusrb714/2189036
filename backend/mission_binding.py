@@ -30,27 +30,50 @@ def inspect(conn, selected, state):
     cfg=state['config'];objects=state['objects']
     tables={kind:query(conn,'schema_columns.sql',table_name=cfg[field]) if any(o['object_name']==cfg[field] and o['object_type']=='TABLE' for o in objects) else []
             for kind,field in [('training','training_table'),('prepared','prepared_table'),('prediction','prediction_table')]}
-    source=query(conn,'procedure_source.sql',procedure_name=cfg['procedure_name']) if any(o['object_name']==cfg['procedure_name'] for o in objects) else []
+    has_run=any(o['object_name']==cfg['procedure_name'] and o['object_type']=='PROCEDURE' for o in objects)
+    source=query(conn,'procedure_source.sql',procedure_name=cfg['procedure_name']) if has_run else []
     # 주석은 증거로 쓰지 않습니다. SQL 문자열 안의 컬럼·라벨은 검사합니다.
     sql=re.sub(r'/\*.*?\*/|--[^\n]*','', ''.join(row['text'] or '' for row in source),flags=re.S).upper()
     features={i['key']:{name.upper() for name in i['columns'][1:4]} for i in items}
     tokens=set(re.findall(r'[A-Z][A-Z0-9_]*',sql))
+    present_tables={kind:rows for kind,rows in tables.items() if rows}
+    all_present=len(present_tables)==3 and has_run
+    present_columns={row['column_name'] for rows in present_tables.values() for row in rows}
+    labels={i['key']:set(next(f['valid'] for f in i['layout'] if f['name']=='label').split(' / ')) for i in items}
+    seen_labels={label for label in set.union(*labels.values()) if "'"+label+"'" in sql}
     candidates=[]
     for candidate in items:
         own=features[candidate['key']]
         foreign=set.union(*(v for k,v in features.items() if k!=candidate['key']))-own
-        labels=next(field['valid'] for field in candidate['layout'] if field['name']=='label').split(' / ')
-        if (all(not table_issues(candidate,kind,rows) for kind,rows in tables.items())
-                and own<=tokens and not foreign&tokens and all("'"+label+"'" in sql for label in labels)):
+        expected_labels=labels[candidate['key']]
+        if (all(not table_issues(candidate,kind,rows) for kind,rows in present_tables.items())
+                and ((all_present and state['ready'] and expected_labels<=seen_labels) or not foreign & present_columns)
+                and (not has_run or (own<=tokens and not foreign&tokens
+                                     and (expected_labels<=seen_labels or seen_labels<=expected_labels)))):
             candidates.append(candidate)
-    detected=candidates[0] if len(candidates)==1 else None
+    match=candidates[0] if len(candidates)==1 else None
+    detected=match if all_present else None
+    run_incomplete=bool(has_run and match and match['key']==selected and not labels[selected]<=seen_labels)
+    can_link=bool(item and state['ready'] and detected and detected['key']==selected and not run_incomplete)
+    # 규약으로 선택 미션을 식별할 수 있으면, 미생성·INVALID·인자 오류는 해당 객체에서만 표시합니다.
+    partial=bool(match and match['key']==selected and not can_link
+                 and len({obj['object_name'] for obj in objects})==len(present_tables)+int(has_run)
+                 and any(obj['status']=='VALID' for obj in objects))
     saved=service.read_state(conn).get('mission_binding',{})
     applied=next((i for i in items if i['key']==saved.get('key')),None)
     stamp=service.json_fingerprint([tables,objects,source])
-    can_link=bool(item and state['ready'] and detected and detected['key']==selected)
     linked=bool(can_link and saved.get('key')==selected and saved.get('stamp')==stamp)
-    code='matched' if can_link else 'mismatch' if detected and item else 'unknown'
-    reason='' if can_link else '선택 미션과 DB가 다르거나 적용 중입니다. DATA → PREPARED → PREDICT → RUN을 확인하세요.' if item else '미션을 선택하세요.'
+    code='matched' if can_link else 'partial' if partial else 'mismatch' if detected and item else 'unknown'
+    if can_link:
+        reason=''
+    elif run_incomplete:
+        reason='RUN: 선택 미션의 라벨 규약을 확인하세요.'
+    elif partial:
+        reason='현재 객체에서 선택 미션을 확인했습니다. 미생성·오류 객체는 현황의 안내에 따라 준비하세요.'
+    elif item:
+        reason='선택 미션과 DB가 다르거나 적용 중입니다. DATA → PREPARED → PREDICT → RUN을 확인하세요.'
+    else:
+        reason='미션을 선택하세요.'
     problems=[]
     if item:
         for kind,title in [('training','DATA'),('prepared','PREPARED'),('prediction','PREDICT')]:
@@ -60,8 +83,8 @@ def inspect(conn, selected, state):
     return dict(selected=selected,selected_title=item['title'] if item else '선택 전',
                 detected=detected['key'] if detected else '',detected_title=detected['title'] if detected else '미확인 · 객체별 확인 필요',
                 applied=saved.get('key',''),applied_title=applied['title'] if applied else '연계 기록 없음',
-                ready=can_link,linked=linked,can_link=can_link,code=code,reason=reason,stamp=stamp,
-                problems=problems,
+                ready=can_link,linked=linked,can_link=can_link,partial=partial,code=code,reason=reason,stamp=stamp,
+                problems=problems,run_incomplete=run_incomplete,
                 model_after=max((str(o['last_ddl_time']) for o in objects if o.get('last_ddl_time') and o['object_name']!=cfg['prediction_table']),default=''),
                 tables={kind:bool(item and not table_issues(item,kind,rows)) for kind,rows in tables.items()})
 

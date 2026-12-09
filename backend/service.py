@@ -244,7 +244,8 @@ def status(conn):
     training=storage(BASIC['training_table']);prediction=storage(BASIC['prediction_table']);prepared=storage(BASIC['prepared_table'])
     if prediction['exists']:
         p=query(conn,'prediction_storage.sql')[0];prediction.update(rows=p['row_count'],loaded_at=p['loaded_at'])
-    ready=all(any(r['object_name']==name and r['status']=='VALID' for r in objects) for name in BASIC.values())
+    valid_objects={(r['object_name'],r['object_type']) for r in objects if r['status']=='VALID'}
+    ready=all((name,'PROCEDURE' if field=='procedure_name' else 'TABLE') in valid_objects for field,name in BASIC.items())
     counts=query(conn,'training_count.sql')[0] if training['exists'] else {}
     state=dict(counts);models=model_rows(conn,verify=ready)
     if ready:

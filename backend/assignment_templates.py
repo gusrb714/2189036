@@ -3,7 +3,6 @@ import csv
 import io
 import json
 import re
-import hashlib
 from pathlib import Path
 from .db import ROOT
 from .sql_files import query, execute
@@ -83,7 +82,7 @@ def readiness(conn,key,mission=None):
         result['mission']=mission_binding.inspect(conn,mission,result)
         result['ready']=result['ready'] and result['mission']['ready']
         if not result['mission']['ready']:
-            issue('mission',cfg['procedure_name'],'PROCEDURE',result['mission']['reason'])
+            issue('run_contract' if result['mission']['run_incomplete'] else 'mission',cfg['procedure_name'],'PROCEDURE',result['mission']['reason'])
             missing.append(result['mission']['reason'])
         for action in result['actions'].values():action['ready']=result['ready']
     return result
@@ -228,17 +227,17 @@ def run(conn,key,action,payload=None,mode='RAW',source_kind='ALL',mission_key=''
             if not model_matches(conn,'OML_MISSION_'+mode+'_MODEL',mission_key):
                 raise ValueError('모델 속성이 선택 미션과 다릅니다. 직접 재학습하고 다시 연계하세요.')
     from . import practice_evidence
-    practice_evidence.begin(conn,key,action,mode)
+    snapshot=practice_evidence.begin(conn,key,action,mode)
+    inputs=None
+    if action=='predict':
+        inputs=execute(conn,'queries/custom_fingerprint_rows.sql',replacements={'table':cfg['prediction_table']},fetch=True)
     result=service.run_model(conn,actions[action],mode,
                              procedure=cfg['procedure_name'],source_file=f'sql/custom/{key}/02_procedure.sql')
     if action in ('evaluate','predict') and result:
         required={'variant','actual','predicted','n'} if action=='evaluate' else {'case_id','predicted','probability'}
         if any(not required.issubset(row) for row in result):raise ValueError('프로시저 OUT 컬럼 규약을 확인하세요: '+', '.join(sorted(required)))
-    context={}
-    if action=='predict':
-        values=execute(conn,'queries/custom_fingerprint_rows.sql',replacements={'table':cfg['prediction_table']},fetch=True)
-        context['input_fingerprint']=hashlib.sha256(json.dumps(values,sort_keys=True,default=str).encode()).hexdigest()
-    verified=practice_evidence.record(conn,key,action,mode,result,inputs=values if action=='predict' else None,mission_key=mission_key)
+    context={'input_fingerprint':service.json_fingerprint(inputs)} if inputs is not None else {}
+    verified=practice_evidence.record(conn,key,action,mode,result,inputs=inputs,mission_key=mission_key,snapshot=snapshot)
     return {'rows':result,'verified':verified,'message':ACTIONS[action]['label']+(' 성공' if verified else ' · 결과 확인 필요'),**context}
 
 
@@ -260,7 +259,14 @@ def verification_state(conn,key,state):
     return {'models':model_state(conn,key,verify=linked),'preparation':preparation}
 
 
-def link_external(conn,key,mission=None):
+def verified_status(conn,key,mission=None):
+    state=readiness(conn,key,mission=mission if key=='mission' else None)
+    state.update(input_state(conn,state))
+    state.update(verification_state(conn,key,state))
+    return state
+
+
+def link_external(conn,key,mission=None,*,verify_result=True):
     state=readiness(conn,key,mission=mission if key=='mission' else None)
     if key=='mission':
         from . import mission_binding
@@ -286,7 +292,10 @@ def link_external(conn,key,mission=None):
             linked[mode]={'fingerprint':training_fingerprint(conn,key,mode),'created':model['trained_at'],'origin':'external'}
         else:linked.pop(mode,None)
     service.write_state(conn,saved)
-    return {'message':'본인이 직접 생성한 객체·모델을 연계했습니다. 학습 내용의 타당성은 TEST 평가로 확인하세요.','models':model_state(conn,key),'preparation':preparation_status(conn,key)}
+    result={'message':'본인이 직접 생성한 객체·모델을 연계했습니다. 학습 내용의 타당성은 TEST 평가로 확인하세요.'}
+    if verify_result:
+        result.update(models=model_state(conn,key),preparation=preparation_status(conn,key))
+    return result
 
 
 def training_source(conn,cfg):

@@ -16,6 +16,7 @@
   <section class="assignment-step" id="assignment-panel-home" data-assignment-panel="home" aria-labelledby="assignment-home-title">
     {% include 'practice-evidence.html' %}
     {% if active=='mission' %}
+    <aside id="mission-continuation" class="assignment-next compact-next" hidden><div><h3 id="assignment-next-title"></h3><p id="assignment-next-description"></p></div><a id="mission-continue" href="#home" data-assignment-tab="home">미션 선택 →</a></aside>
     <section class="panel compact-workbench mission-examples" aria-labelledby="mission-examples-title">
       <div class="section-heading compact-heading"><h2 id="mission-examples-title">미션 예시 {{ mission_datasets|length }}종 · 하나를 선택하세요</h2><span class="muted">합성 5등급 분류</span></div>
       <p class="execution-condition">각 주제는 TRAIN 1,200행 · 고정 TEST 300행 · 별도 예측 30행입니다. 미션을 선택하고 SQL 가이드를 실행하거나 내려받은 SQL을 수정하여 실습하세요.</p>
@@ -52,7 +53,7 @@
       <div class="assignment-readiness-heading"><h3>테이블·프로시저 준비 상태</h3><button type="button" id="assignment-diagnostic" class="text-button" hidden>연결 상태·오류 상세</button></div>
       <p id="assignment-readiness-summary" class="assignment-state-copy">로그인 후 실제 DB 객체를 조회합니다.</p>
       <div id="assignment-readiness-table" class="table-wrap assignment-object-table"></div>
-      <aside class="assignment-next compact-next"><div><h3 id="assignment-next-title">과제 준비 상태를 확인하세요</h3><p id="assignment-next-description">본인 계정의 테이블과 프로시저를 조회한 뒤 다음 단계를 안내합니다.</p></div><div class="actions"><a href="#" data-assignment-tab="data">학습데이터 →</a><a href="#" data-assignment-tab="models">모델 생성·비교 →</a><a href="#" data-assignment-tab="predictions">예측 실행 →</a></div></aside>
+      {% if active!='mission' %}<aside class="assignment-next compact-next"><div><h3 id="assignment-next-title">과제 준비 상태를 확인하세요</h3><p id="assignment-next-description">본인 계정의 테이블과 프로시저를 조회한 뒤 다음 단계를 안내합니다.</p></div><div class="actions"><a href="#" data-assignment-tab="data">학습데이터 →</a><a href="#" data-assignment-tab="models">모델 생성·비교 →</a><a href="#" data-assignment-tab="predictions">예측 실행 →</a></div></aside>{% endif %}
       <details class="workbench-detail"><summary>SQL 준비 순서 · 테이블 → 프로시저 → 연결 확인</summary><ol class="assignment-setup-steps">
         <li><b>테이블 작성</b><span><code>sql/custom/{{ active }}/01_tables.sql</code>의 원본·모델입력·예측 컬럼을 본인 데이터에 맞게 수정합니다.</span></li>
         <li><b>프로시저 작성</b><span><code>02_procedure.sql</code>의 PREPARE에 전처리 INSERT SELECT, 학습에 PREPARED SELECT, 평가·예측에 같은 컬럼 대응을 작성합니다.</span></li>
@@ -135,7 +136,7 @@
       <p class="execution-condition">적재한 예측 원본 → 예측 프로시저에서 선택 방식으로 전처리 → <code>{{ assignments[active].prepared_table }}</code>의 PREDICT 행 → 예측. 학습용 TRAIN·TEST 저장값은 유지합니다.</p>
       </section>
       <section class="learning-workstep" data-prediction-stage="result">{{ step_heading(4,'예측 결과','분류와 확률을 확인합니다.') }}
-      <div class="section-heading result-heading"><h4>실행 결과</h4><span id="assignment-predictions-count" class="assignment-result-count">실행 전</span><a id="assignment-proof-return" href="#" data-assignment-tab="home" hidden>최종 현황 확인 →</a></div><p id="assignment-prediction-comparison" class="execution-status"></p><div id="assignment-predictions" class="table-wrap"></div><p class="compact-note muted">{{ "제공 미션 SQL은 분류·확률을 조회만 합니다. 예측 전처리 값은 DB에 저장됩니다." if active=="mission" else "웹은 예측 결과를 조회합니다. DB 결과 저장 여부는 직접 작성한 프로시저에 따릅니다." }} 제출 방법은 좌측 메뉴 하단의 「과제 설명 및 평가」를 확인하세요.</p>
+      <div class="section-heading result-heading"><h4>실행 결과</h4><span id="assignment-predictions-count" class="assignment-result-count">실행 전</span><a id="assignment-proof-return" href="#home" data-assignment-tab="home" hidden>최종 현황 확인 →</a></div><p id="assignment-prediction-comparison" class="execution-status"></p><div id="assignment-predictions" class="table-wrap"></div><p class="compact-note muted">{{ "제공 미션 SQL은 분류·확률을 조회만 합니다. 예측 전처리 값은 DB에 저장됩니다." if active=="mission" else "웹은 예측 결과를 조회합니다. DB 결과 저장 여부는 직접 작성한 프로시저에 따릅니다." }} 제출 방법은 좌측 메뉴 하단의 「과제 설명 및 평가」를 확인하세요.</p>
 
       </section>
       <details class="workbench-detail"><summary>고정 입출력 규약 · SQL 수정 위치</summary><p><code>sql/custom/{{ active }}/02_procedure.sql</code>의 PREDICT를 수정하세요. 출력은 CASE_ID · PREDICTED · PROBABILITY(0~1)이며, 추가 컬럼도 표시합니다. 웹의 입력·출력 규약을 유지하면 컬럼·정답·정제·모델은 프로시저에서 수정할 수 있습니다.</p><p>CSV 적재는 입력만 저장하며, 모델 학습이나 예측을 자동 실행하지 않습니다. 같은 입력 해시의 이전 성공 결과만 비교합니다. 성능 향상을 보장하지 않습니다.</p></details>

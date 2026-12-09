@@ -386,6 +386,13 @@ def create_app(config=None):
         with database(request,read_only=True) as conn:
             return assignment_templates.table_schema(conn,key,kind)
 
+    def assignment_status_response(request, conn, key, state, *, include_evidence):
+        pending = next((name for name, action in state['actions'].items() if not action['ready']), None)
+        state['diagnostic'] = assignment_templates.diagnostic(key, pending, state) if pending else None
+        if include_evidence:
+            state['practice'] = practice_summary(request, conn, key, state)
+        return state
+
     @app.post('/api/assignments/{key}/link')
     def link_assignment(request: Request, key: str, data: dict):
         assignment_templates.assignment(key)
@@ -393,7 +400,17 @@ def create_app(config=None):
         request.state.assignment_action='status'
         with database(request) as conn:
             mission=mission_context(request,conn,data.get('mission','')) if key=='mission' else None
-            return assignment_templates.link_external(conn,key,mission=mission)
+            saved = assignment_templates.link_external(conn, key, mission=mission, verify_result=False)
+            try:
+                current = mission_context(request, conn) if key == 'mission' else None
+                state = assignment_templates.verified_status(conn, key, mission=current)
+                if current != mission:
+                    saved['message'] = '연계를 저장했습니다. 다른 창에서 선택한 미션의 현황을 표시합니다.'
+                return {**saved, **assignment_status_response(request, conn, key, state, include_evidence=True)}
+            except HTTPException:
+                raise
+            except Exception as error:
+                raise HTTPException(503, '연계 기록은 저장했습니다. 현재 상태를 읽지 못했습니다. 최종 현황 확인으로 다시 조회하세요.') from error
 
     @app.post('/api/assignments/{key}/connection')
     def assignment_connection(request: Request, key: str, data: dict):
@@ -420,12 +437,9 @@ def create_app(config=None):
         request.state.assignment_key = key
         request.state.assignment_action = 'status'
         with database(request,read_only=True) as conn:
-            state = assignment_templates.readiness(conn, key,mission=mission_context(request,conn) if key=='mission' else None)
-            state.update(assignment_templates.input_state(conn,state))
-            pending = next((action for action,item in state['actions'].items() if not item['ready']), None)
-            result = {**state, **assignment_templates.verification_state(conn,key,state), 'diagnostic': assignment_templates.diagnostic(key, pending, state) if pending else None}
-            if include_evidence:result['practice']=practice_summary(request,conn,key,result)
-            return result
+            mission = mission_context(request,conn) if key=='mission' else None
+            state = assignment_templates.verified_status(conn, key, mission=mission)
+            return assignment_status_response(request, conn, key, state, include_evidence=include_evidence)
 
     @app.post('/api/assignments/{key}/script/{action}')
     def assignment_execution(request: Request, key: str, action: str, file: UploadFile | None = File(None)):

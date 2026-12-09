@@ -515,17 +515,18 @@ def mission_flow(result,*,trigger_id='',trigger_label='',page=''):
         flow['stages'][5]['summary']='실행 SQL 없음'
         return _file_flow(flow,result)
     if web:
-        button=MISSION_IDS[op]
+        button=trigger_id if trigger_id in ('assignment-prepared-link','assignment-model-link','assignment-prediction-link') else MISSION_IDS[op]
         refresh_only=trigger_id=='refresh' and op in ('connection','status')
         if refresh_only:
             _add(flow,'event',_handler('static/js/main.js',"on('refresh','click'",'상단 새로고침 이벤트'),_js_function('static/js/main.js','refresh'))
         else:
             _add(flow,'event',_handler('static/js/assignment-template.js',"on('"+button+"','click'",'미션 버튼 이벤트'))
         if op in ('connection','status'):
-            _add(flow,'event',_js_function('static/js/assignment-template.js','loadAssignmentReadiness'))
-            if not refresh_only:_add(flow,'api',_python('app.py','link_assignment','객체·모델 연계 POST'))
-            _add(flow,'api',_python('app.py','assignment_status','연결 상태 GET'))
-            for name in (('readiness','verification_state','preparation_status','model_state') if refresh_only else ('link_external','readiness','preparation_status','model_state')):
+            _add(flow,'event',_js_function('static/js/assignment-template.js','loadAssignmentReadiness' if refresh_only else 'confirmAssignmentLink'))
+            _add(flow,'api',_python('app.py','assignment_status','연결 상태 GET') if refresh_only else _python('app.py','link_assignment','연계 저장·현황 반환 POST'),
+                 _python('app.py','assignment_status_response','현재 상태와 단계별 검증 결과'))
+            if not refresh_only:_add(flow,'service',_python('backend/assignment_templates.py','link_external'))
+            for name in ('verified_status','readiness','verification_state','preparation_status','model_state'):
                 _add(flow,'service',_python('backend/assignment_templates.py',name))
             paths=['sql/queries/objects.sql','sql/queries/columns.sql','sql/queries/procedure_arguments.sql','sql/queries/procedure_errors.sql','sql/queries/assignment_models.sql','sql/queries/prepared_count.sql']
         else:
@@ -533,8 +534,10 @@ def mission_flow(result,*,trigger_id='',trigger_label='',page=''):
             _add(flow,'api',_python('app.py','assignment_action','허용된 미션 작업 POST'))
             _add(flow,'service',_python('backend/assignment_templates.py','run'),_python('backend/assignment_templates.py','readiness'))
             if op=='prepared-data':_add(flow,'service',_python('backend/service.py','get_prepared_data'))
-            if op in ('evaluate','predict'):_add(flow,'service',_python('backend/assignment_templates.py','model_state'))
             if op in ('evaluate','predict'):
+                _add(flow,'event',_js_function('static/js/assignment-template.js','loadAssignmentReadiness'))
+                _add(flow,'api',_python('app.py','assignment_status','실행 후 현황 GET'))
+                _add(flow,'service',_python('backend/assignment_templates.py','model_state'),_python('backend/assignment_templates.py','verified_status'))
                 for name in ('begin','record','model_stamp'):_add(flow,'service',_python('backend/practice_evidence.py',name,'성공 증적 · '+name+'()'))
             paths=['sql/queries/prepared_rows.sql'] if op=='prepared-data' else ['sql/queries/call_classifier.sql'] if op in ('evaluate','predict') else ['sql/queries/custom_rows.sql']
         if op in ('connection','status','evaluate','predict'):

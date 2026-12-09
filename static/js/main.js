@@ -592,8 +592,9 @@ async function loadStatus(){
     text('data-quality',`TRAIN ${number(state.train_rows)}행 · TEST ${number(state.test_rows)}행 · 미사용 ${number(state.disabled_rows)}행. 원본 오류는 CSV 미리보기에서 확인하세요.`);
   }catch(error){
     if(error.name==='AbortError')throw error;
-    resetRemoteState();text('connection','DB 조회 실패');$('connection').className='pill bad';renderOverview('error');
-    if(typeof clearPracticeEvidence==='function')clearPracticeEvidence('DB 상태를 확인하지 못했습니다. 잠시 후 다시 확인하세요.');
+    const busy=error.status===409;
+    resetRemoteState();text('connection',busy?'다른 DB 작업 진행 중':'DB 조회 실패');$('connection').className=busy?'pill':'pill bad';renderOverview('error');
+    if(typeof clearPracticeEvidence==='function')clearPracticeEvidence(busy?'다른 DB 작업이 진행 중입니다. 완료 후 상태를 다시 확인하세요.':'DB 상태를 확인하지 못했습니다. 잠시 후 다시 확인하세요.');
     throw error;
   }
   finally{renderBasicControls();}
@@ -729,7 +730,12 @@ function renderModels(){
     const delta=clean.accuracy-raw.accuracy;
     text('comparison-summary',`정제 적용 정확도 ${Math.abs(delta).toFixed(1)}%p ${delta>0?'높음':delta<0?'낮음':'차이 없음'} · 오분류 ${raw.errors} → ${clean.errors}행`);
     if(delta!==0)$('accuracy-'+(delta>0?'CLEAN':'RAW')).classList.add('better');
-  }else text('comparison-summary',statusPhase!=='ready'?'DB 상태를 확인한 뒤 평가할 수 있습니다.':!state.test_rows?'평가할 TEST 행이 없습니다. 학습데이터의 USE_YN·SPLIT·라벨을 확인하세요.':models.some(model=>model.is_current)?'정확도·오분류를 보려면 TEST 평가·새로고침을 누르세요.':'두 모델을 현재 데이터로 학습한 뒤 같은 TEST로 비교합니다.');
+  }else{
+    const verified=['RAW','CLEAN'].filter(mode=>typeof practiceTestCompleted==='function'&&practiceTestCompleted(mode));
+    text('comparison-summary',statusPhase!=='ready'?'DB 상태를 확인한 뒤 평가할 수 있습니다.':!state.test_rows?'평가할 TEST 행이 없습니다. 학습데이터의 USE_YN·SPLIT·라벨을 확인하세요.':
+      verified.length?verified.join(' · ')+' TEST 평가 완료 기록이 있습니다. 상세 결과를 다시 보려면 TEST 평가·새로고침을 누르세요.':
+      models.some(model=>model.is_current)?'정확도·오분류를 보려면 TEST 평가·새로고침을 누르세요.':'두 모델을 현재 데이터로 학습한 뒤 같은 TEST로 비교합니다.');
+  }
   text('constant-baseline',raw.total||clean.total?`같은 TEST에서 항상 BUY로 분류: ${percent((raw.total?raw:clean).alwaysBuy)} · 항상 SELL로 분류: ${percent((raw.total?raw:clean).alwaysSell)}. 모델이 이 단순 기준보다 나은지도 비교하세요.`:'모델 생성 후 같은 TEST의 항상 BUY·항상 SELL 기준 정확도를 표시합니다.');
   const pairs=[['SELL','SELL'],['SELL','BUY'],['BUY','SELL'],['BUY','BUY']];
   for(const item of modelResults.metrics||[])if(!pairs.some(([a,p])=>a===item.actual&&p===item.predicted))pairs.push([item.actual,item.predicted]);
@@ -774,13 +780,13 @@ async function loadModels(evaluate=false){
   labHistory=labHistory.slice(0,20);table('model-lab-history',labHistory,[['time','평가 시각'],['model','모델'],['trained','모델 생성 시각'],['revision','학습 버전'],['accuracy','TEST 정확도'],['correct','정답 / TEST']]);
 }
 async function loadColumns(){const data=await api('/api/predictions/columns?experiment='+$('experiment').value);table('columns',data.columns,[['column_id','순서'],['column_name','이름'],['data_type','타입']],{database:true});}
-async function refresh(){
+async function refresh({statusOnly=false}={}){
   if(mainWorkspace){if(typeof loadMainConnection==='function')await loadMainConnection();return;}
   if(basicWorkspace&&basicMutationBusy()){presentMessage('DB 변경 작업이 진행 중입니다. 완료 후 상태를 새로고침하세요.','info');return;}
   if($('assignment-import')&&(assignmentBusy||missionSelectionSaving)){notice('DB 작업이 진행 중입니다. 완료 후 상태를 새로고침하세요.');return;}
   if(refreshing)return;refreshing=true;
   if($('assignment-import')){try{if(typeof loadAssignmentReadiness==='function')await loadAssignmentReadiness();}finally{refreshing=false;}return;}
-  try{await loadStatus();if(!initialized){if(page==='models')renderModels();return;}if(page==='data'){await loadRows();await loadPreparedRows();}if(page==='models')await loadModels();if(page==='predictions'){await loadPredictionRows();await loadColumns();}}
+  try{await loadStatus();if(statusOnly||!initialized)return;if(page==='data'){await loadRows();await loadPreparedRows();}if(page==='models')await loadModels();if(page==='predictions'){await loadPredictionRows();await loadColumns();}}
   finally{refreshing=false;renderBasicControls();if(page==='models')renderModels();flushBasicNavigation();}
 }
 const lifecycleActions={
